@@ -695,6 +695,7 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = ({
 
   const safeDuration = duration > 0 ? duration : (currentTrack?.duration || 0);
   const safeTime = Math.max(0, Math.min(safeDuration || 0, currentTime));
+  const remainingTime = Math.max(0, safeDuration - safeTime);
   useEffect(() => {
     if (!isTauri() || !currentPlaylist) {
       setResolvedPlaylistTracks(null);
@@ -1174,9 +1175,9 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = ({
                 onClick={() => onOpenTrackDetails(currentTrack)}
                 title={text(language, 'Сведения о треке', 'Track details')}
                 aria-label={text(language, 'Сведения о треке', 'Track details')}
-                className="shrink-0 rounded-full p-2 text-md3-on-surface-variant transition-colors hover:bg-md3-surface-container-high hover:text-md3-primary"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-md3-on-surface-variant transition-colors hover:bg-md3-surface-container-high hover:text-md3-primary"
               >
-                <Info size={17} />
+                <Info size={18} />
               </button>
             )}
             <button
@@ -1200,7 +1201,7 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = ({
                 title={currentTrack.isFavorite ? text(language, 'Убрать из избранного', 'Remove from favorites') : text(language, 'Добавить в избранное', 'Add to favorites')}
                 aria-label={currentTrack.isFavorite ? text(language, 'Убрать из избранного', 'Remove from favorites') : text(language, 'Добавить в избранное', 'Add to favorites')}
                 aria-pressed={currentTrack.isFavorite}
-                className={`shrink-0 rounded-full p-2 transition-colors ${currentTrack.isFavorite ? 'text-red-500' : 'text-md3-on-surface-variant hover:text-red-500'}`}
+                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors ${currentTrack.isFavorite ? 'text-red-500' : 'text-md3-on-surface-variant hover:text-red-500'}`}
               >
                 <Heart size={18} className={currentTrack.isFavorite ? 'fill-current' : ''} />
               </button>
@@ -1222,7 +1223,7 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = ({
             />
             <div className="flex justify-between font-mono text-[10px] text-md3-on-surface-variant">
               <span>{formatTime(safeTime)}</span>
-              <span>{formatTime(safeDuration)}</span>
+              <span>-{formatTime(remainingTime)}</span>
             </div>
           </div>
 
