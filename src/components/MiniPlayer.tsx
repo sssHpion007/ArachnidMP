@@ -77,7 +77,9 @@ const scrollFixedRowIntoView = (
   const rowBottom = rowTop + MINI_TRACK_ROW_HEIGHT;
   let targetTop = container.scrollTop;
   if (align === 'center') {
-    targetTop = rowTop - (container.clientHeight - MINI_TRACK_ROW_HEIGHT) / 2;
+    // Centering can land on a half CSS pixel when the viewport and row have different parity.
+    // Keep the resting scroll offset pixel-aligned to avoid soft text in the composited scroller.
+    targetTop = Math.round(rowTop - (container.clientHeight - MINI_TRACK_ROW_HEIGHT) / 2);
   } else if (rowTop < container.scrollTop) {
     targetTop = rowTop;
   } else if (rowBottom > container.scrollTop + container.clientHeight) {
@@ -1356,7 +1358,7 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = ({
               setIsPanelContentRendered(false);
             }
           }}
-          className={`mini-panel-surface absolute inset-x-0 bottom-0 z-20 flex h-[62%] min-h-[220px] flex-col overflow-hidden rounded-t-2xl border-t border-md3-outline-variant/25 bg-md3-surface-container shadow-[0_-16px_45px_rgba(0,0,0,0.35)] ${bottomPanel ? 'translate-y-0 opacity-100' : 'translate-y-full opacity-0 pointer-events-none'}`}
+          className={`mini-panel-surface absolute inset-x-0 bottom-0 z-20 flex h-[62%] min-h-[220px] flex-col overflow-hidden rounded-t-2xl border-t border-md3-outline-variant/25 bg-md3-surface-container shadow-[0_-16px_45px_rgba(0,0,0,0.35)] ${bottomPanel ? 'is-open opacity-100' : 'translate-y-full opacity-0 pointer-events-none'}`}
         >
           {isPanelContentRendered && (
             renderedPanel === 'queue' ? (

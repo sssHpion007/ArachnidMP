@@ -60,6 +60,7 @@ class AudioEngine {
   private audio: HTMLAudioElement;
   private isUsingNative: boolean = false;
   private stopFadeInterval: number | null = null;
+  private browserPositionInterval: number | null = null;
 
   // Playback State
   private isPlaying: boolean = false;
@@ -288,6 +289,7 @@ class AudioEngine {
     fadeOutPrevious: boolean = true
   ): Promise<void> {
     this.cancelStopFade();
+    this.stopBrowserPositionUpdates();
     this.currentTrackSrc = src;
     this.currentTrackPath = nativePath || '';
 
@@ -302,8 +304,21 @@ class AudioEngine {
       this.onDurationCallback?.(durationHint);
     }
 
-    // Attempt native Rust playback first if on Tauri and file path exists
-    if (isTauri() && nativePath) {
+    // Symphonia can stall while probing some M4A/AAC containers. Route those
+    // files through WebView2's media stack so a problematic native probe cannot
+    // block the Rust player's command loop (and freeze all later time updates).
+    const useWebViewAudio = isTauri() && Boolean(nativePath && /\.(m4a|mp4|aac)$/i.test(nativePath));
+    if (useWebViewAudio) {
+      logger.audio('AUDIO_ENGINE', `Using WebView audio for container compatibility: ${nativePath}`);
+      if (this.isUsingNative) {
+        await invoke('native_stop', { fadeOut: false }).catch(() => {});
+      }
+      this.isUsingNative = false;
+    }
+
+    // Attempt native Rust playback first if on Tauri and file path exists,
+    // except for M4A/AAC containers routed through WebView2 above.
+    if (isTauri() && nativePath && !useWebViewAudio) {
       try {
         await invoke('native_set_fade_config', {
           mode: this.fadeMode,
@@ -359,6 +374,7 @@ class AudioEngine {
       try {
         await this.audio.play();
         this.isPlaying = true;
+        this.startBrowserPositionUpdates();
         this.onPlayCallback?.();
       } catch (e) {
         this.onErrorCallback?.(e);
@@ -369,6 +385,7 @@ class AudioEngine {
   public async pause(): Promise<void> {
     if (!this.isPlaying) return;
     this.isPlaying = false;
+    this.stopBrowserPositionUpdates();
 
     if (this.isUsingNative && isTauri()) {
       try {
@@ -407,6 +424,7 @@ class AudioEngine {
     try {
       await this.audio.play();
       this.isPlaying = true;
+      this.startBrowserPositionUpdates();
       this.onPlayCallback?.();
     } catch (e) {
       this.onErrorCallback?.(e);
@@ -420,11 +438,30 @@ class AudioEngine {
     }
   }
 
+  private stopBrowserPositionUpdates(): void {
+    if (this.browserPositionInterval !== null) {
+      window.clearInterval(this.browserPositionInterval);
+      this.browserPositionInterval = null;
+    }
+  }
+
+  private startBrowserPositionUpdates(): void {
+    this.stopBrowserPositionUpdates();
+    this.browserPositionInterval = window.setInterval(() => {
+      if (!this.isPlaying || this.isUsingNative || this.audio.paused || this.isScrubbing) return;
+      const position = this.audio.currentTime;
+      if (!Number.isFinite(position) || position < 0 || Math.abs(position - this.playbackPosition) < 0.04) return;
+      this.playbackPosition = position;
+      this.onTimeUpdateCallback?.(position);
+    }, 200);
+  }
+
   public stop(fadeOut: boolean = false): void {
     const wasPlaying = this.isPlaying;
     this.isPlaying = false;
     this.playbackPosition = 0;
     this.cancelStopFade();
+    this.stopBrowserPositionUpdates();
 
     if (this.isUsingNative && isTauri()) {
       invoke('native_stop', { fadeOut }).catch(() => {});

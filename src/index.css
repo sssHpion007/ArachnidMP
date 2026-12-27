@@ -508,12 +508,15 @@ input.mini-player-timeline::-moz-range-thumb {
 .collection-card-enter,
 .mini-library-content-enter {
   animation: miniLibraryContentEnter 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
-  will-change: opacity;
 }
 
 .mini-panel-surface {
   transition: transform 280ms cubic-bezier(0.16, 1, 0.3, 1), opacity 220ms ease;
-  will-change: transform, opacity;
+}
+
+/* Keep the resting panel untransformed so its text can use normal page rasterization. */
+.mini-panel-surface.is-open {
+  transform: none;
 }
 
 @media (prefers-reduced-motion: reduce) {

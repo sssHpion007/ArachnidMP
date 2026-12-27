@@ -315,10 +315,12 @@ impl LibraryDb {
         Ok(track_ids)
     }
 
+    #[cfg(test)]
     pub fn page(&self, search: Option<&str>, sort_by: &str, descending: bool, offset: u64, limit: u32) -> Result<TrackPage, String> {
         self.page_filtered(search, sort_by, descending, offset, limit, None, None, false)
     }
 
+    #[cfg(test)]
     pub fn page_filtered(
         &self, search: Option<&str>, sort_by: &str, descending: bool, offset: u64, limit: u32,
         filter_kind: Option<&str>, filter_value: Option<&str>, favorite_only: bool,
@@ -326,6 +328,7 @@ impl LibraryDb {
         self.page_filtered_excluding(search, sort_by, descending, offset, limit, filter_kind, filter_value, favorite_only, &[])
     }
 
+    #[cfg(test)]
     pub fn page_filtered_excluding(
         &self, search: Option<&str>, sort_by: &str, descending: bool, offset: u64, limit: u32,
         filter_kind: Option<&str>, filter_value: Option<&str>, favorite_only: bool, excluded_ids: &[String],

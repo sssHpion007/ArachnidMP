@@ -835,6 +835,15 @@ fn run_player_thread(
                         ),
                     );
 
+                    // Trace each potentially blocking step in track startup. In particular,
+                    // malformed/edge-case containers must not silently strand the player loop.
+                    let play_stage_started = Instant::now();
+                    logger::log(
+                        "INFO",
+                        "AUDIO_PLAY_STAGE",
+                        "Checking active output device before track open",
+                    );
+
                     // Immediately ensure we are routing to the active default audio device
                     if let Some(dev) = system_default_device_if_selected(&selected_output_device_id) {
                         if let Ok(name) = dev.name() {
@@ -857,8 +866,18 @@ fn run_player_thread(
                         }
                     }
 
+                    logger::log(
+                        "INFO",
+                        "AUDIO_PLAY_STAGE",
+                        &format!(
+                            "Output-device check completed after {:.1}ms",
+                            play_stage_started.elapsed().as_secs_f64() * 1000.0
+                        ),
+                    );
+
                     // Fade the outgoing track only for a user-requested switch.
                     // Automatic queue advances must preserve the current track's full ending.
+                    let fade_started = Instant::now();
                     if fade_out_previous && is_playing && !is_paused {
                         if let Some(ref handle) = current_handle {
                             let fade_out_ms = if fade_mode != "off" && fade_duration > 0.05 {
@@ -871,10 +890,32 @@ fn run_player_thread(
                         }
                     }
 
+                    logger::log(
+                        "INFO",
+                        "AUDIO_PLAY_STAGE",
+                        &format!(
+                            "Outgoing-track fade step completed after {:.1}ms",
+                            fade_started.elapsed().as_secs_f64() * 1000.0
+                        ),
+                    );
+
+                    logger::log(
+                        "INFO",
+                        "AUDIO_PLAY_STAGE",
+                        "Stopping old sink and creating replacement sink",
+                    );
                     sink.stop();
                     if let Ok(new_sink) = Sink::try_new(&stream_handle) {
                         sink = new_sink;
                     }
+                    logger::log(
+                        "INFO",
+                        "AUDIO_PLAY_STAGE",
+                        &format!(
+                            "Sink replacement completed after {:.1}ms total",
+                            play_stage_started.elapsed().as_secs_f64() * 1000.0
+                        ),
+                    );
 
                     if let Some(dh) = duration_hint {
                         if dh > 0.0 {
@@ -882,78 +923,111 @@ fn run_player_thread(
                         }
                     }
 
+                    logger::log(
+                        "INFO",
+                        "AUDIO_PLAY_STAGE",
+                        &format!("Opening track file: {:?}", path),
+                    );
+                    let file_open_started = Instant::now();
                     match File::open(&path) {
-                        Ok(file) => match Decoder::new(BufReader::new(file)) {
-                            Ok(mut decoder) => {
-                                if let Some(dur) = decoder.total_duration() {
-                                    let secs = dur.as_secs_f64();
-                                    if secs > 0.0 {
-                                        current_duration = secs;
+                        Ok(file) => {
+                            logger::log(
+                                "INFO",
+                                "AUDIO_PLAY_STAGE",
+                                &format!(
+                                    "File opened in {:.1}ms; initializing decoder",
+                                    file_open_started.elapsed().as_secs_f64() * 1000.0
+                                ),
+                            );
+                            let decoder_started = Instant::now();
+                            match Decoder::new(BufReader::new(file)) {
+                                Ok(mut decoder) => {
+                                    logger::log(
+                                        "INFO",
+                                        "AUDIO_PLAY_STAGE",
+                                        &format!(
+                                            "Decoder initialized in {:.1}ms",
+                                            decoder_started.elapsed().as_secs_f64() * 1000.0
+                                        ),
+                                    );
+                                    if let Some(dur) = decoder.total_duration() {
+                                        let secs = dur.as_secs_f64();
+                                        if secs > 0.0 {
+                                            current_duration = secs;
+                                        }
                                     }
-                                }
 
-                                logger::log(
-                                    "AUDIO",
-                                    "DECODER",
-                                    &format!(
-                                        "Opened file: channels={}, sample_rate={}Hz, duration={:.2}s",
-                                        decoder.channels(),
-                                        decoder.sample_rate(),
-                                        current_duration
-                                    ),
-                                );
+                                    logger::log(
+                                        "AUDIO",
+                                        "DECODER",
+                                        &format!(
+                                            "Opened file: channels={}, sample_rate={}Hz, duration={:.2}s",
+                                            decoder.channels(),
+                                            decoder.sample_rate(),
+                                            current_duration
+                                        ),
+                                    );
 
-                                let safe_offset = offset_secs.max(0.0);
-                                let handle = if safe_offset > 0.05 {
-                                    let offset_dur = Duration::from_secs_f64(safe_offset);
-                                    if safe_offset > 0.08 {
-                                        let preroll_dur = Duration::from_secs_f64(safe_offset - 0.040);
-                                        if decoder.try_seek(preroll_dur).is_ok() {
-                                            let sr = decoder.sample_rate().max(8000) as usize;
-                                            let ch = decoder.channels().max(1) as usize;
-                                            let samples_to_discard = (sr * ch * 40) / 1000;
-                                            for _ in 0..samples_to_discard {
-                                                if decoder.next().is_none() {
-                                                    break;
+                                    let safe_offset = offset_secs.max(0.0);
+                                    let handle = if safe_offset > 0.05 {
+                                        let offset_dur = Duration::from_secs_f64(safe_offset);
+                                        if safe_offset > 0.08 {
+                                            let preroll_dur = Duration::from_secs_f64(safe_offset - 0.040);
+                                            if decoder.try_seek(preroll_dur).is_ok() {
+                                                let sr = decoder.sample_rate().max(8000) as usize;
+                                                let ch = decoder.channels().max(1) as usize;
+                                                let samples_to_discard = (sr * ch * 40) / 1000;
+                                                for _ in 0..samples_to_discard {
+                                                    if decoder.next().is_none() {
+                                                        break;
+                                                    }
                                                 }
+                                                append_smooth_source(&sink, decoder, glitch_tx.clone())
+                                            } else if decoder.try_seek(offset_dur).is_ok() {
+                                                append_smooth_source(&sink, decoder, glitch_tx.clone())
+                                            } else {
+                                                let skipped = decoder.skip_duration(offset_dur);
+                                                append_smooth_source(&sink, skipped, glitch_tx.clone())
                                             }
-                                            append_smooth_source(&sink, decoder, glitch_tx.clone())
                                         } else if decoder.try_seek(offset_dur).is_ok() {
                                             append_smooth_source(&sink, decoder, glitch_tx.clone())
                                         } else {
                                             let skipped = decoder.skip_duration(offset_dur);
                                             append_smooth_source(&sink, skipped, glitch_tx.clone())
                                         }
-                                    } else if decoder.try_seek(offset_dur).is_ok() {
-                                        append_smooth_source(&sink, decoder, glitch_tx.clone())
                                     } else {
-                                        let skipped = decoder.skip_duration(offset_dur);
-                                        append_smooth_source(&sink, skipped, glitch_tx.clone())
-                                    }
-                                } else {
-                                    append_smooth_source(&sink, decoder, glitch_tx.clone())
-                                };
+                                        append_smooth_source(&sink, decoder, glitch_tx.clone())
+                                    };
 
-                                play_start_pos = safe_offset;
-                                current_handle = Some(handle.clone());
-                                current_path = Some(path);
-                                play_start_instant = Instant::now();
-                                is_playing = true;
-                                is_paused = false;
+                                    play_start_pos = safe_offset;
+                                    current_handle = Some(handle.clone());
+                                    current_path = Some(path);
+                                    play_start_instant = Instant::now();
+                                    is_playing = true;
+                                    is_paused = false;
 
-                                // Do not crossfade the incoming track: start it immediately
-                                // at the target volume after any outgoing manual fade.
-                                handle.set_gain_immediately(user_target_volume);
-                                sink.play();
-                                current_volume = user_target_volume;
+                                    // Do not crossfade the incoming track: start it immediately
+                                    // at the target volume after any outgoing manual fade.
+                                    handle.set_gain_immediately(user_target_volume);
+                                    sink.play();
+                                    current_volume = user_target_volume;
+                                }
+                                Err(e) => {
+                                    eprintln!("NativePlayer: Decode error: {:?}", e);
+                                    logger::log(
+                                        "AUDIO",
+                                        "ERROR",
+                                        &format!(
+                                            "Decoder error after {:.1}ms: {:?}",
+                                            decoder_started.elapsed().as_secs_f64() * 1000.0,
+                                            e
+                                        ),
+                                    );
+                                    is_playing = false;
+                                    is_paused = false;
+                                }
                             }
-                            Err(e) => {
-                                eprintln!("NativePlayer: Decode error: {:?}", e);
-                                logger::log("AUDIO", "ERROR", &format!("Decoder error: {:?}", e));
-                                is_playing = false;
-                                is_paused = false;
-                            }
-                        },
+                        }
                         Err(e) => {
                             eprintln!("NativePlayer: Open file error: {:?}", e);
                             logger::log("AUDIO", "ERROR", &format!("Open file error: {:?}", e));
@@ -1188,11 +1262,24 @@ fn run_player_thread(
                     play_start_pos = safe_pos;
                     play_start_instant = Instant::now();
 
+                    // A seek from the ended/stopped state can reopen the decoder and start
+                    // the sink because `should_resume` is true when not paused. Keep the
+                    // player's logical state in sync with that resumed source; otherwise
+                    // the monitor loop suppresses all periodic time-update events.
+                    if seek_done && should_resume {
+                        is_playing = true;
+                        is_paused = false;
+                    }
+
                     logger::log("AUDIO", "SEEK", &format!("Seek completed in {:.2}ms (clean sink created)", t0.elapsed().as_secs_f64() * 1000.0));
 
                     // Immediately update shared state and emit time-update
                     if let Ok(mut s) = shared_state.lock() {
                         s.position = safe_pos;
+                        s.is_playing = is_playing;
+                        if seek_done {
+                            s.track_ended = false;
+                        }
                     }
                     if let Ok(guard) = app_handle.lock() {
                         if let Some(ref handle) = *guard {
