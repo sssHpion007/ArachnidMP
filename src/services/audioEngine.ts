@@ -60,7 +60,6 @@ class AudioEngine {
   private audio: HTMLAudioElement;
   private isUsingNative: boolean = false;
   private stopFadeInterval: number | null = null;
-  private browserPositionInterval: number | null = null;
 
   // Playback State
   private isPlaying: boolean = false;
@@ -289,7 +288,6 @@ class AudioEngine {
     fadeOutPrevious: boolean = true
   ): Promise<void> {
     this.cancelStopFade();
-    this.stopBrowserPositionUpdates();
     this.currentTrackSrc = src;
     this.currentTrackPath = nativePath || '';
 
@@ -374,7 +372,6 @@ class AudioEngine {
       try {
         await this.audio.play();
         this.isPlaying = true;
-        this.startBrowserPositionUpdates();
         this.onPlayCallback?.();
       } catch (e) {
         this.onErrorCallback?.(e);
@@ -385,7 +382,6 @@ class AudioEngine {
   public async pause(): Promise<void> {
     if (!this.isPlaying) return;
     this.isPlaying = false;
-    this.stopBrowserPositionUpdates();
 
     if (this.isUsingNative && isTauri()) {
       try {
@@ -424,7 +420,6 @@ class AudioEngine {
     try {
       await this.audio.play();
       this.isPlaying = true;
-      this.startBrowserPositionUpdates();
       this.onPlayCallback?.();
     } catch (e) {
       this.onErrorCallback?.(e);
@@ -438,30 +433,11 @@ class AudioEngine {
     }
   }
 
-  private stopBrowserPositionUpdates(): void {
-    if (this.browserPositionInterval !== null) {
-      window.clearInterval(this.browserPositionInterval);
-      this.browserPositionInterval = null;
-    }
-  }
-
-  private startBrowserPositionUpdates(): void {
-    this.stopBrowserPositionUpdates();
-    this.browserPositionInterval = window.setInterval(() => {
-      if (!this.isPlaying || this.isUsingNative || this.audio.paused || this.isScrubbing) return;
-      const position = this.audio.currentTime;
-      if (!Number.isFinite(position) || position < 0 || Math.abs(position - this.playbackPosition) < 0.04) return;
-      this.playbackPosition = position;
-      this.onTimeUpdateCallback?.(position);
-    }, 200);
-  }
-
   public stop(fadeOut: boolean = false): void {
     const wasPlaying = this.isPlaying;
     this.isPlaying = false;
     this.playbackPosition = 0;
     this.cancelStopFade();
-    this.stopBrowserPositionUpdates();
 
     if (this.isUsingNative && isTauri()) {
       invoke('native_stop', { fadeOut }).catch(() => {});
