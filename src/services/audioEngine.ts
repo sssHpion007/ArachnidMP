@@ -302,8 +302,21 @@ class AudioEngine {
       this.onDurationCallback?.(durationHint);
     }
 
-    // Attempt native Rust playback first if on Tauri and file path exists
-    if (isTauri() && nativePath) {
+    // Symphonia can stall while probing some M4A/AAC containers. Route those
+    // files through WebView2's media stack so a problematic native probe cannot
+    // block the Rust player's command loop (and freeze all later time updates).
+    const useWebViewAudio = isTauri() && Boolean(nativePath && /\.(m4a|mp4|aac)$/i.test(nativePath));
+    if (useWebViewAudio) {
+      logger.audio('AUDIO_ENGINE', `Using WebView audio for container compatibility: ${nativePath}`);
+      if (this.isUsingNative) {
+        await invoke('native_stop', { fadeOut: false }).catch(() => {});
+      }
+      this.isUsingNative = false;
+    }
+
+    // Attempt native Rust playback first if on Tauri and file path exists,
+    // except for M4A/AAC containers routed through WebView2 above.
+    if (isTauri() && nativePath && !useWebViewAudio) {
       try {
         await invoke('native_set_fade_config', {
           mode: this.fadeMode,
