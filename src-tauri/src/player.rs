@@ -1188,11 +1188,24 @@ fn run_player_thread(
                     play_start_pos = safe_pos;
                     play_start_instant = Instant::now();
 
+                    // A seek from the ended/stopped state can reopen the decoder and start
+                    // the sink because `should_resume` is true when not paused. Keep the
+                    // player's logical state in sync with that resumed source; otherwise
+                    // the monitor loop suppresses all periodic time-update events.
+                    if seek_done && should_resume {
+                        is_playing = true;
+                        is_paused = false;
+                    }
+
                     logger::log("AUDIO", "SEEK", &format!("Seek completed in {:.2}ms (clean sink created)", t0.elapsed().as_secs_f64() * 1000.0));
 
                     // Immediately update shared state and emit time-update
                     if let Ok(mut s) = shared_state.lock() {
                         s.position = safe_pos;
+                        s.is_playing = is_playing;
+                        if seek_done {
+                            s.track_ended = false;
+                        }
                     }
                     if let Ok(guard) = app_handle.lock() {
                         if let Some(ref handle) = *guard {
