@@ -153,6 +153,7 @@ impl CoverCache {
         transaction.commit().map_err(|error| format!("Commit source artwork: {error}"))
     }
 
+    #[cfg(test)]
     pub fn set_track_artwork(&self, track_id: &str, cover: Option<&str>) -> Result<(), String> {
         self.set_track_artwork_batch(&[(track_id.to_string(), cover.map(|value| value.to_string()))])
     }

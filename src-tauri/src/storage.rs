@@ -251,27 +251,6 @@ pub fn to_portable_music_path(path_str: &str, base_dir: &Path) -> Option<String>
     None
 }
 
-/// Convert relative "music/..." path into the current OS-native absolute path on disk
-pub fn to_absolute_music_path(path_str: &str, base_dir: &Path) -> Option<String> {
-    let trimmed = path_str.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let norm = trimmed.replace('\\', "/");
-    let norm_lower = norm.to_lowercase();
-    if norm_lower.starts_with("music/") {
-        let mut abs_path = base_dir.to_path_buf();
-        for component in norm.split('/') {
-            let comp_trim = component.trim();
-            if !comp_trim.is_empty() && comp_trim != "." {
-                abs_path.push(comp_trim);
-            }
-        }
-        return Some(abs_path.to_string_lossy().to_string());
-    }
-    None
-}
-
 /// Initialize the modular directory structure on startup
 pub fn init_storage_structure(base_dir: &Path) {
     let config_dir = base_dir.join("config");
