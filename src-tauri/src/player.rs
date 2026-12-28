@@ -1,10 +1,12 @@
 use rodio::cpal::traits::{DeviceTrait, HostTrait};
+use rodio::decoder::Mp4Type;
 use rodio::source::SeekError;
 use rodio::{Decoder, OutputStream, Sink, Source};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::BufReader;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, SyncSender};
 use std::sync::{Arc, Mutex};
@@ -422,6 +424,31 @@ impl NativePlayer {
     }
 }
 
+fn open_track_decoder(
+    file: File,
+    path: &str,
+) -> Result<Decoder<BufReader<File>>, rodio::decoder::DecoderError> {
+    let reader = BufReader::new(file);
+    match Path::new(path).extension().and_then(|extension| extension.to_str()) {
+        Some(extension) if extension.eq_ignore_ascii_case("m4a") => {
+            Decoder::new_mp4(reader, Mp4Type::M4a)
+        }
+        Some(extension) if extension.eq_ignore_ascii_case("mp4") => {
+            Decoder::new_mp4(reader, Mp4Type::Mp4)
+        }
+        Some(extension) if extension.eq_ignore_ascii_case("aac") => Decoder::new_aac(reader),
+        _ => Decoder::new(reader),
+    }
+}
+
+fn emit_audio_error(app_handle: &Arc<Mutex<Option<AppHandle>>>, message: String) {
+    if let Ok(guard) = app_handle.lock() {
+        if let Some(app) = guard.as_ref() {
+            let _ = app.emit("audio://error", message);
+        }
+    }
+}
+
 fn append_smooth_source<S: Source<Item = i16> + Send + 'static>(
     sink: &Sink,
     src: S,
@@ -445,7 +472,7 @@ fn restore_current_track_on_sink(
     *sink = Sink::try_new(stream_handle).map_err(|error| error.to_string())?;
     let Some(path) = current_path else { return Ok(None); };
     let file = File::open(path).map_err(|error| error.to_string())?;
-    let mut decoder = Decoder::new(BufReader::new(file)).map_err(|error| error.to_string())?;
+    let mut decoder = open_track_decoder(file, path).map_err(|error| error.to_string())?;
     let position = position_secs.max(0.0);
     let handle = if position > 0.03 {
         let target = Duration::from_secs_f64(position);
@@ -693,7 +720,7 @@ fn run_player_thread(
                         if stream_reopened {
                             if let Some(ref path) = current_path {
                                 if let Ok(file) = File::open(path) {
-                                    if let Ok(mut decoder) = Decoder::new(BufReader::new(file)) {
+                                    if let Ok(mut decoder) = open_track_decoder(file, path) {
                                         let cur_pos = if is_playing && !is_paused {
                                             play_start_pos + play_start_instant.elapsed().as_secs_f64()
                                         } else {
@@ -940,7 +967,7 @@ fn run_player_thread(
                                 ),
                             );
                             let decoder_started = Instant::now();
-                            match Decoder::new(BufReader::new(file)) {
+                            match open_track_decoder(file, &path) {
                                 Ok(mut decoder) => {
                                     logger::log(
                                         "INFO",
@@ -1025,6 +1052,14 @@ fn run_player_thread(
                                     );
                                     is_playing = false;
                                     is_paused = false;
+                                    current_path = None;
+                                    current_handle = None;
+                                    current_duration = 0.0;
+                                    play_start_pos = 0.0;
+                                    emit_audio_error(
+                                        &app_handle,
+                                        format!("Failed to decode audio file {:?}: {e}", path),
+                                    );
                                 }
                             }
                         }
@@ -1033,6 +1068,14 @@ fn run_player_thread(
                             logger::log("AUDIO", "ERROR", &format!("Open file error: {:?}", e));
                             is_playing = false;
                             is_paused = false;
+                            current_path = None;
+                            current_handle = None;
+                            current_duration = 0.0;
+                            play_start_pos = 0.0;
+                            emit_audio_error(
+                                &app_handle,
+                                format!("Failed to open audio file {:?}: {e}", path),
+                            );
                         }
                     }
                 }
@@ -1081,7 +1124,7 @@ fn run_player_thread(
                                         }
                                         if let Some(ref path) = current_path {
                                             if let Ok(file) = File::open(path) {
-                                                if let Ok(mut decoder) = Decoder::new(BufReader::new(file)) {
+                                                if let Ok(mut decoder) = open_track_decoder(file, path) {
                                                     let handle = if play_start_pos > 0.05 {
                                                         let target_dur = Duration::from_secs_f64(play_start_pos);
                                                         if decoder.try_seek(target_dur).is_err() {
@@ -1202,7 +1245,7 @@ fn run_player_thread(
                     // Open fresh decoder at seek target position with pre-roll flush to prime MDCT filters
                     if let Some(ref path) = current_path {
                         if let Ok(file) = File::open(path) {
-                            if let Ok(mut decoder) = Decoder::new(BufReader::new(file)) {
+                            if let Ok(mut decoder) = open_track_decoder(file, path) {
                                 let handle = if safe_pos > 0.05 {
                                     if safe_pos > 0.08 {
                                         let preroll_dur = Duration::from_secs_f64(safe_pos - 0.040);
@@ -1317,7 +1360,7 @@ fn run_player_thread(
                                 }
                                 if let Some(ref path) = current_path {
                                     if let Ok(file) = File::open(path) {
-                                        if let Ok(mut decoder) = Decoder::new(BufReader::new(file)) {
+                                        if let Ok(mut decoder) = open_track_decoder(file, path) {
                                             let handle = if cur_pos > 0.05 {
                                                 let target_dur = Duration::from_secs_f64(cur_pos);
                                                 if decoder.try_seek(target_dur).is_err() {
@@ -1403,7 +1446,7 @@ fn run_player_thread(
             if repeat_one && !preloaded_next_loop && current_duration > 3.0 && current_pos >= current_duration - 1.5 {
                 if let Some(ref path) = current_path {
                     if let Ok(file) = File::open(path) {
-                        if let Ok(decoder) = Decoder::new(BufReader::new(file)) {
+                        if let Ok(decoder) = open_track_decoder(file, path) {
                             let handle = append_smooth_source(&sink, decoder, glitch_tx.clone());
                             handle.fade_to(user_target_volume, 15);
                             preloaded_handle = Some(handle);
@@ -1478,7 +1521,7 @@ fn run_player_thread(
                 if repeat_one {
                     if let Some(ref path) = current_path {
                         if let Ok(file) = File::open(path) {
-                            if let Ok(decoder) = Decoder::new(BufReader::new(file)) {
+                            if let Ok(decoder) = open_track_decoder(file, path) {
                                 let handle = append_smooth_source(&sink, decoder, glitch_tx.clone());
                                 handle.fade_to(user_target_volume, 15);
                                 current_handle = Some(handle);
