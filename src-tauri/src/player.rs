@@ -2,6 +2,12 @@ use rodio::cpal::traits::{DeviceTrait, HostTrait};
 use rodio::decoder::Mp4Type;
 use rodio::source::SeekError;
 use rodio::{Decoder, OutputStream, Sink, Source};
+use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
+use symphonia::core::errors::Error as SymphoniaError;
+use symphonia::core::formats::FormatOptions;
+use symphonia::core::io::MediaSourceStream;
+use symphonia::core::meta::MetadataOptions;
+use symphonia::core::probe::Hint;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs::File;
@@ -439,6 +445,131 @@ fn open_track_decoder(
         Some(extension) if extension.eq_ignore_ascii_case("aac") => Decoder::new_aac(reader),
         _ => Decoder::new(reader),
     }
+}
+
+/// Runs the same Symphonia initialization stages used by Rodio, with stage markers for
+/// diagnosing M4A decoder stalls. This is opt-in because it deliberately decodes the first
+/// packet once before Rodio opens the file for playback.
+fn diagnose_m4a_decoder_init(path: &Path) -> Result<(), String> {
+    let diagnostic_started = Instant::now();
+    let stage = |name: &str, started: Instant, result: &str| {
+        logger::log(
+            "INFO",
+            "M4A_DECODER_DIAGNOSTIC",
+            &format!("{name}: {result} after {:.1}ms", started.elapsed().as_secs_f64() * 1000.0),
+        );
+    };
+
+    let started = Instant::now();
+    logger::log("INFO", "M4A_DECODER_DIAGNOSTIC", "open file: begin");
+    let file = File::open(path).map_err(|error| {
+        stage("open file", started, "failed");
+        error.to_string()
+    })?;
+    stage("open file", started, "completed");
+
+    let mut hint = Hint::new();
+    hint.with_extension("m4a");
+    let source = MediaSourceStream::new(Box::new(file), Default::default());
+
+    let started = Instant::now();
+    logger::log("INFO", "M4A_DECODER_DIAGNOSTIC", "probe container and metadata: begin");
+    let probed = symphonia::default::get_probe().format(
+        &hint,
+        source,
+        &FormatOptions {
+            enable_gapless: true,
+            ..Default::default()
+        },
+        &MetadataOptions::default(),
+    );
+    stage(
+        "probe container and metadata",
+        started,
+        if probed.is_ok() { "completed" } else { "failed" },
+    );
+    let mut format = probed.map_err(|error| error.to_string())?.format;
+
+    let started = Instant::now();
+    logger::log("INFO", "M4A_DECODER_DIAGNOSTIC", "select audio track: begin");
+    if format.default_track().is_none() {
+        stage("select audio track", started, "no default track");
+        return Err("M4A has no default track".to_string());
+    }
+    let Some((track_id, codec_params)) = format
+        .tracks()
+        .iter()
+        .find(|track| track.codec_params.codec != CODEC_TYPE_NULL)
+        .map(|track| (track.id, track.codec_params.clone()))
+    else {
+        stage("select audio track", started, "no supported track");
+        return Err("M4A has no supported audio track".to_string());
+    };
+    stage("select audio track", started, "completed");
+
+    let started = Instant::now();
+    logger::log("INFO", "M4A_DECODER_DIAGNOSTIC", "create codec decoder: begin");
+    let decoder = symphonia::default::get_codecs()
+        .make(&codec_params, &DecoderOptions::default());
+    stage(
+        "create codec decoder",
+        started,
+        if decoder.is_ok() { "completed" } else { "failed" },
+    );
+    let mut decoder = decoder.map_err(|error| error.to_string())?;
+
+    let started = Instant::now();
+    logger::log("INFO", "M4A_DECODER_DIAGNOSTIC", "read first audio packet: begin");
+    let mut packet = loop {
+        match format.next_packet() {
+            Ok(packet) if packet.track_id() == track_id => break packet,
+            Ok(_) => continue,
+            Err(error) => {
+                stage("read first audio packet", started, "failed");
+                return Err(error.to_string());
+            }
+        }
+    };
+    stage("read first audio packet", started, "completed");
+
+    let started = Instant::now();
+    logger::log("INFO", "M4A_DECODER_DIAGNOSTIC", "decode first audio packet: begin");
+    let mut decode_retries = 0;
+    loop {
+        match decoder.decode(&packet) {
+            Ok(_) => {
+                stage("decode first audio packet", started, "completed");
+                break;
+            }
+            Err(SymphoniaError::DecodeError(_)) if decode_retries < 3 => {
+                decode_retries += 1;
+                packet = loop {
+                    match format.next_packet() {
+                        Ok(packet) if packet.track_id() == track_id => break packet,
+                        Ok(_) => continue,
+                        Err(error) => {
+                            stage("decode first audio packet", started, "failed reading retry packet");
+                            return Err(error.to_string());
+                        }
+                    }
+                };
+            }
+            Err(error) => {
+                stage("decode first audio packet", started, "failed");
+                return Err(error.to_string());
+            }
+        }
+    }
+
+    logger::log(
+        "INFO",
+        "M4A_DECODER_DIAGNOSTIC",
+        &format!(
+            "all initialization stages completed in {:.1}ms",
+            diagnostic_started.elapsed().as_secs_f64() * 1000.0
+        ),
+    );
+    Ok(())
 }
 
 struct DecoderOpenResult {
@@ -993,6 +1124,19 @@ fn run_player_thread(
                                             file_open_started.elapsed().as_secs_f64() * 1000.0
                                         ),
                                     );
+                                    let is_m4a = Path::new(&decoder_path)
+                                        .extension()
+                                        .and_then(|extension| extension.to_str())
+                                        .is_some_and(|extension| extension.eq_ignore_ascii_case("m4a"));
+                                    if is_m4a && std::env::var_os("ARACHNID_TRACE_M4A_DECODER").is_some() {
+                                        if let Err(error) = diagnose_m4a_decoder_init(Path::new(&decoder_path)) {
+                                            logger::log(
+                                                "WARN",
+                                                "M4A_DECODER_DIAGNOSTIC",
+                                                &format!("diagnostic ended with error: {error}"),
+                                            );
+                                        }
+                                    }
                                     let decoder_started = Instant::now();
                                     let result = open_track_decoder(file, &decoder_path)
                                         .map_err(|error| format!("Failed to decode audio file: {error}"));
