@@ -613,7 +613,7 @@ impl M4aSymphoniaDecoder {
         buffer
     }
 
-    fn decode_next_packet(&mut self) -> Option<AudioBufferRef<'_>> {
+    fn decode_next_packet(&mut self) -> Option<(SignalSpec, SampleBuffer<i16>)> {
         let mut decode_errors = 0;
         loop {
             let packet = self.format.next_packet().ok()?;
@@ -621,7 +621,11 @@ impl M4aSymphoniaDecoder {
                 continue;
             }
             match self.decoder.decode(&packet) {
-                Ok(decoded) => return Some(decoded),
+                Ok(decoded) => {
+                    let spec = decoded.spec().to_owned();
+                    let buffer = Self::get_buffer(decoded, &spec);
+                    return Some((spec, buffer));
+                }
                 Err(SymphoniaError::DecodeError(_)) if decode_errors < 3 => {
                     decode_errors += 1;
                 }
@@ -646,7 +650,11 @@ impl M4aSymphoniaDecoder {
             samples_to_pass -= candidate.dur();
         };
 
-        let mut decoded = self.decoder.decode(&packet);
+        let mut decoded = self.decoder.decode(&packet).map(|decoded| {
+            let spec = decoded.spec().to_owned();
+            let buffer = Self::get_buffer(decoded, &spec);
+            (spec, buffer)
+        });
         for _ in 0..3 {
             if decoded.is_err() {
                 let packet = loop {
@@ -658,12 +666,16 @@ impl M4aSymphoniaDecoder {
                         break candidate;
                     }
                 };
-                decoded = self.decoder.decode(&packet);
+                decoded = self.decoder.decode(&packet).map(|decoded| {
+                    let spec = decoded.spec().to_owned();
+                    let buffer = Self::get_buffer(decoded, &spec);
+                    (spec, buffer)
+                });
             }
         }
-        let decoded = decoded.map_err(RodioSymphoniaSeekError::Decoding)?;
-        decoded.spec().clone_into(&mut self.spec);
-        self.buffer = Self::get_buffer(decoded, &self.spec);
+        let (spec, buffer) = decoded.map_err(RodioSymphoniaSeekError::Decoding)?;
+        self.spec = spec;
+        self.buffer = buffer;
         self.current_frame_offset = samples_to_pass as usize * self.spec.channels.count();
         Ok(())
     }
@@ -674,9 +686,7 @@ impl Iterator for M4aSymphoniaDecoder {
 
     fn next(&mut self) -> Option<Self::Item> {
         if self.current_frame_offset >= self.buffer.samples().len() {
-            let decoded = self.decode_next_packet()?;
-            let spec = decoded.spec().to_owned();
-            let buffer = Self::get_buffer(decoded, &spec);
+            let (spec, buffer) = self.decode_next_packet()?;
             self.spec = spec;
             self.buffer = buffer;
             self.current_frame_offset = 0;
