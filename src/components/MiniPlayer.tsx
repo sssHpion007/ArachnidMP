@@ -1203,7 +1203,7 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = ({
                 aria-pressed={currentTrack.isFavorite}
                 className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors ${currentTrack.isFavorite ? 'text-red-500' : 'text-md3-on-surface-variant hover:text-red-500'}`}
               >
-                <Heart size={18} className={currentTrack.isFavorite ? 'fill-current' : ''} />
+                <Heart size={18} className={`relative -top-px ${currentTrack.isFavorite ? 'fill-current' : ''}`} />
               </button>
             )}
           </div>
