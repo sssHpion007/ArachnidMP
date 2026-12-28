@@ -441,6 +441,14 @@ fn open_track_decoder(
     }
 }
 
+struct DecoderOpenResult {
+    request_id: u64,
+    path: String,
+    offset_secs: f64,
+    result: Result<Decoder<BufReader<File>>, String>,
+    elapsed: Duration,
+}
+
 fn emit_audio_error(app_handle: &Arc<Mutex<Option<AppHandle>>>, message: String) {
     if let Ok(guard) = app_handle.lock() {
         if let Some(app) = guard.as_ref() {
@@ -680,6 +688,9 @@ fn run_player_thread(
 
     let mut fade_mode = "track_change_and_pause".to_string();
     let mut fade_duration = 2.0f64;
+    let (decoder_open_tx, decoder_open_rx) = channel::<DecoderOpenResult>();
+    let mut decoder_generation = 0u64;
+    let mut decoder_open_pending = false;
 
     loop {
         // Fast default audio device check (75ms polling + called on Play / Resume)
@@ -839,6 +850,9 @@ fn run_player_thread(
                     repeat_one: rep_opt,
                     fade_out_previous,
                 } => {
+                    decoder_generation = decoder_generation.wrapping_add(1);
+                    let request_id = decoder_generation;
+                    decoder_open_pending = true;
                     user_target_volume = volume;
                     preloaded_next_loop = false;
                     preloaded_handle = None;
@@ -944,145 +958,79 @@ fn run_player_thread(
                         ),
                     );
 
-                    if let Some(dh) = duration_hint {
-                        if dh > 0.0 {
-                            current_duration = dh;
-                        }
-                    }
+                    current_path = None;
+                    current_handle = None;
+                    is_playing = false;
+                    is_paused = false;
+                    play_start_pos = 0.0;
+                    current_volume = 0.0;
+                    current_duration = duration_hint.filter(|duration| *duration > 0.0).unwrap_or(0.0);
 
                     logger::log(
                         "INFO",
                         "AUDIO_PLAY_STAGE",
-                        &format!("Opening track file: {:?}", path),
+                        &format!("Queueing decoder initialization off the player thread: {:?}", path),
                     );
-                    let file_open_started = Instant::now();
-                    match File::open(&path) {
-                        Ok(file) => {
+                    let decoder_sender = decoder_open_tx.clone();
+                    let decoder_path = path.clone();
+                    let decoder_start = Instant::now();
+                    let spawn_result = std::thread::Builder::new()
+                        .name(format!("arachnid-decode-{request_id}"))
+                        .spawn(move || {
                             logger::log(
                                 "INFO",
                                 "AUDIO_PLAY_STAGE",
-                                &format!(
-                                    "File opened in {:.1}ms; initializing decoder",
-                                    file_open_started.elapsed().as_secs_f64() * 1000.0
-                                ),
+                                &format!("Opening track file on decoder worker: {:?}", decoder_path),
                             );
-                            let decoder_started = Instant::now();
-                            match open_track_decoder(file, &path) {
-                                Ok(mut decoder) => {
+                            let file_open_started = Instant::now();
+                            let result = match File::open(&decoder_path) {
+                                Ok(file) => {
                                     logger::log(
                                         "INFO",
                                         "AUDIO_PLAY_STAGE",
                                         &format!(
-                                            "Decoder initialized in {:.1}ms",
+                                            "File opened in {:.1}ms; initializing decoder",
+                                            file_open_started.elapsed().as_secs_f64() * 1000.0
+                                        ),
+                                    );
+                                    let decoder_started = Instant::now();
+                                    let result = open_track_decoder(file, &decoder_path)
+                                        .map_err(|error| format!("Failed to decode audio file: {error}"));
+                                    logger::log(
+                                        "INFO",
+                                        "AUDIO_PLAY_STAGE",
+                                        &format!(
+                                            "Decoder worker finished after {:.1}ms",
                                             decoder_started.elapsed().as_secs_f64() * 1000.0
                                         ),
                                     );
-                                    if let Some(dur) = decoder.total_duration() {
-                                        let secs = dur.as_secs_f64();
-                                        if secs > 0.0 {
-                                            current_duration = secs;
-                                        }
-                                    }
-
-                                    logger::log(
-                                        "AUDIO",
-                                        "DECODER",
-                                        &format!(
-                                            "Opened file: channels={}, sample_rate={}Hz, duration={:.2}s",
-                                            decoder.channels(),
-                                            decoder.sample_rate(),
-                                            current_duration
-                                        ),
-                                    );
-
-                                    let safe_offset = offset_secs.max(0.0);
-                                    let handle = if safe_offset > 0.05 {
-                                        let offset_dur = Duration::from_secs_f64(safe_offset);
-                                        if safe_offset > 0.08 {
-                                            let preroll_dur = Duration::from_secs_f64(safe_offset - 0.040);
-                                            if decoder.try_seek(preroll_dur).is_ok() {
-                                                let sr = decoder.sample_rate().max(8000) as usize;
-                                                let ch = decoder.channels().max(1) as usize;
-                                                let samples_to_discard = (sr * ch * 40) / 1000;
-                                                for _ in 0..samples_to_discard {
-                                                    if decoder.next().is_none() {
-                                                        break;
-                                                    }
-                                                }
-                                                append_smooth_source(&sink, decoder, glitch_tx.clone())
-                                            } else if decoder.try_seek(offset_dur).is_ok() {
-                                                append_smooth_source(&sink, decoder, glitch_tx.clone())
-                                            } else {
-                                                let skipped = decoder.skip_duration(offset_dur);
-                                                append_smooth_source(&sink, skipped, glitch_tx.clone())
-                                            }
-                                        } else if decoder.try_seek(offset_dur).is_ok() {
-                                            append_smooth_source(&sink, decoder, glitch_tx.clone())
-                                        } else {
-                                            let skipped = decoder.skip_duration(offset_dur);
-                                            append_smooth_source(&sink, skipped, glitch_tx.clone())
-                                        }
-                                    } else {
-                                        append_smooth_source(&sink, decoder, glitch_tx.clone())
-                                    };
-
-                                    play_start_pos = safe_offset;
-                                    current_handle = Some(handle.clone());
-                                    current_path = Some(path);
-                                    play_start_instant = Instant::now();
-                                    is_playing = true;
-                                    is_paused = false;
-
-                                    // Do not crossfade the incoming track: start it immediately
-                                    // at the target volume after any outgoing manual fade.
-                                    handle.set_gain_immediately(user_target_volume);
-                                    sink.play();
-                                    current_volume = user_target_volume;
+                                    result
                                 }
-                                Err(e) => {
-                                    eprintln!("NativePlayer: Decode error: {:?}", e);
-                                    logger::log(
-                                        "AUDIO",
-                                        "ERROR",
-                                        &format!(
-                                            "Decoder error after {:.1}ms: {:?}",
-                                            decoder_started.elapsed().as_secs_f64() * 1000.0,
-                                            e
-                                        ),
-                                    );
-                                    is_playing = false;
-                                    is_paused = false;
-                                    current_path = None;
-                                    current_handle = None;
-                                    current_duration = 0.0;
-                                    play_start_pos = 0.0;
-                                    emit_audio_error(
-                                        &app_handle,
-                                        format!("Failed to decode audio file {:?}: {e}", path),
-                                    );
-                                }
-                            }
-                        }
-                        Err(e) => {
-                            eprintln!("NativePlayer: Open file error: {:?}", e);
-                            logger::log("AUDIO", "ERROR", &format!("Open file error: {:?}", e));
-                            is_playing = false;
-                            is_paused = false;
-                            current_path = None;
-                            current_handle = None;
-                            current_duration = 0.0;
-                            play_start_pos = 0.0;
-                            emit_audio_error(
-                                &app_handle,
-                                format!("Failed to open audio file {:?}: {e}", path),
-                            );
-                        }
+                                Err(error) => Err(format!("Failed to open audio file: {error}")),
+                            };
+
+                            let _ = decoder_sender.send(DecoderOpenResult {
+                                request_id,
+                                path: decoder_path,
+                                offset_secs,
+                                result,
+                                elapsed: decoder_start.elapsed(),
+                            });
+                        });
+
+                    if let Err(error) = spawn_result {
+                        decoder_open_pending = false;
+                        let message = format!("Failed to start audio decoder worker: {error}");
+                        logger::log("ERROR", "AUDIO", &message);
+                        emit_audio_error(&app_handle, message);
                     }
                 }
                 PlayerCmd::Pause => {
                     active_volume_fade = None;
                     is_scrub_holding = false;
-                    if is_playing && !is_paused {
+                    if decoder_open_pending {
+                        is_paused = true;
+                    } else if is_playing && !is_paused {
                         let fade_out_ms = if fade_mode != "off" && fade_duration > 0.05 && current_volume > 0.01 {
                             (fade_duration.min(2.0).max(0.08) * 1000.0) as u64
                         } else {
@@ -1103,7 +1051,9 @@ fn run_player_thread(
                 PlayerCmd::Resume => {
                     active_volume_fade = None;
                     is_scrub_holding = false;
-                    if is_playing && is_paused {
+                    if decoder_open_pending {
+                        is_paused = false;
+                    } else if is_playing && is_paused {
                         // Immediately ensure we are routing to the active default audio device
                         if let Some(dev) = system_default_device_if_selected(&selected_output_device_id) {
                             if let Ok(name) = dev.name() {
@@ -1162,6 +1112,8 @@ fn run_player_thread(
                     }
                 }
                 PlayerCmd::Stop { fade_out } => {
+                    decoder_generation = decoder_generation.wrapping_add(1);
+                    decoder_open_pending = false;
                     active_volume_fade = None;
                     is_scrub_holding = false;
                     if is_playing && !is_paused {
@@ -1386,6 +1338,112 @@ fn run_player_thread(
                         }
                     }
                     repeat_one = rep;
+                }
+            }
+        }
+
+        while let Ok(opened) = decoder_open_rx.try_recv() {
+            if opened.request_id != decoder_generation || !decoder_open_pending {
+                // A newer play/stop request superseded this slow decoder probe.
+                continue;
+            }
+            decoder_open_pending = false;
+
+            match opened.result {
+                Ok(mut decoder) => {
+                    logger::log(
+                        "INFO",
+                        "AUDIO_PLAY_STAGE",
+                        &format!(
+                            "Decoder became available after {:.1}ms",
+                            opened.elapsed.as_secs_f64() * 1000.0
+                        ),
+                    );
+                    if let Some(duration) = decoder.total_duration() {
+                        let seconds = duration.as_secs_f64();
+                        if seconds > 0.0 {
+                            current_duration = seconds;
+                        }
+                    }
+                    logger::log(
+                        "AUDIO",
+                        "DECODER",
+                        &format!(
+                            "Opened file: channels={}, sample_rate={}Hz, duration={:.2}s",
+                            decoder.channels(),
+                            decoder.sample_rate(),
+                            current_duration
+                        ),
+                    );
+
+                    let safe_offset = opened.offset_secs.max(0.0);
+                    let handle = if safe_offset > 0.05 {
+                        let offset = Duration::from_secs_f64(safe_offset);
+                        if safe_offset > 0.08 {
+                            let preroll = Duration::from_secs_f64(safe_offset - 0.040);
+                            if decoder.try_seek(preroll).is_ok() {
+                                let samples_to_discard =
+                                    (decoder.sample_rate().max(8000) as usize
+                                        * decoder.channels().max(1) as usize
+                                        * 40)
+                                        / 1000;
+                                for _ in 0..samples_to_discard {
+                                    if decoder.next().is_none() {
+                                        break;
+                                    }
+                                }
+                                append_smooth_source(&sink, decoder, glitch_tx.clone())
+                            } else if decoder.try_seek(offset).is_ok() {
+                                append_smooth_source(&sink, decoder, glitch_tx.clone())
+                            } else {
+                                let skipped = decoder.skip_duration(offset);
+                                append_smooth_source(&sink, skipped, glitch_tx.clone())
+                            }
+                        } else if decoder.try_seek(offset).is_ok() {
+                            append_smooth_source(&sink, decoder, glitch_tx.clone())
+                        } else {
+                            let skipped = decoder.skip_duration(offset);
+                            append_smooth_source(&sink, skipped, glitch_tx.clone())
+                        }
+                    } else {
+                        append_smooth_source(&sink, decoder, glitch_tx.clone())
+                    };
+
+                    play_start_pos = safe_offset;
+                    current_handle = Some(handle.clone());
+                    current_path = Some(opened.path);
+                    play_start_instant = Instant::now();
+                    is_playing = true;
+                    handle.set_gain_immediately(user_target_volume);
+                    if is_paused {
+                        sink.pause();
+                        current_volume = 0.0;
+                    } else {
+                        sink.play();
+                        current_volume = user_target_volume;
+                    }
+                    if let Ok(guard) = app_handle.lock() {
+                        if let Some(app) = guard.as_ref() {
+                            let _ = app.emit("audio://playback-state", !is_paused);
+                        }
+                    }
+                }
+                Err(error) => {
+                    logger::log(
+                        "ERROR",
+                        "AUDIO",
+                        &format!("Decoder initialization failed for {:?}: {}", opened.path, error),
+                    );
+                    is_playing = false;
+                    is_paused = false;
+                    current_path = None;
+                    current_handle = None;
+                    current_duration = 0.0;
+                    play_start_pos = 0.0;
+                    emit_audio_error(
+                        &app_handle,
+                        format!("Failed to initialize audio file {:?}: {error}", opened.path),
+                    );
                 }
             }
         }

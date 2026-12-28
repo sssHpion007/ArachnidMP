@@ -86,6 +86,13 @@ class AudioEngine {
       this.onEndCallback?.();
     }).catch(() => {});
 
+    listen<boolean>('audio://playback-state', (event) => {
+      this.isUsingNative = true;
+      this.isPlaying = event.payload;
+      if (event.payload) this.onPlayCallback?.();
+      else this.onPauseCallback?.();
+    }).catch(() => {});
+
     listen<string>('audio://error', (event) => {
       this.isPlaying = false;
       this.isUsingNative = false;
@@ -211,6 +218,9 @@ class AudioEngine {
       return;
     }
 
+    this.isUsingNative = true;
+    this.isPlaying = false;
+
     try {
       await invoke('native_set_fade_config', {
         mode: this.fadeMode,
@@ -230,12 +240,8 @@ class AudioEngine {
         repeatOne: this.repeatMode === 'one',
       });
 
-      if (!autoPlay) await invoke('native_pause');
-      this.isUsingNative = true;
-      this.isPlaying = autoPlay;
       this.playbackPosition = 0;
-      if (autoPlay) this.onPlayCallback?.();
-      else this.onPauseCallback?.();
+      if (!autoPlay) await this.pause();
     } catch (error) {
       this.isUsingNative = false;
       this.isPlaying = false;
@@ -245,7 +251,7 @@ class AudioEngine {
   }
 
   public async pause(): Promise<void> {
-    if (!this.isPlaying || !this.isUsingNative || !isTauri()) return;
+    if (!this.isUsingNative || !isTauri()) return;
     try {
       await invoke('native_pause');
       this.isPlaying = false;
