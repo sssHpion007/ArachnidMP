@@ -306,6 +306,7 @@ export function activate(api) {
             if (!disposed && card.isConnected) artworkObserver.observe(card);
           });
         };
+        const root = makeElement('section', 'flex-1 flex flex-col h-full min-h-0 bg-md3-surface p-6 overflow-y-auto custom-scrollbar select-none');
         if (typeof IntersectionObserver !== 'undefined') {
           artworkObserver = new IntersectionObserver(entries => {
             entries.forEach(entry => {
@@ -315,7 +316,6 @@ export function activate(api) {
             });
           }, { root, rootMargin: '120px' });
         }
-        const root = makeElement('section', 'flex-1 flex flex-col h-full min-h-0 bg-md3-surface p-6 overflow-y-auto custom-scrollbar select-none');
         const header = makeElement('div', 'flex flex-wrap items-center justify-between mb-6 pb-4 border-b border-md3-outline-variant/15 gap-4');
         const titleWrap = makeElement('div', 'min-w-0 flex-1');
         const title = makeElement('h2', 'text-xl font-bold text-md3-on-surface', label('Радио', 'Radio'));
