@@ -1,7 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { activate, createRadioStations, parseRadioPlaylist } from '../plugins/radio/plugin.js';
+import {
+  activate,
+  createRadioStations,
+  normalizeRadioFolders,
+  normalizeRadioGroups,
+  normalizeRadioStations,
+  parseRadioPlaylist,
+} from '../plugins/radio/plugin.js';
 
 const manifest = JSON.parse(await readFile(new URL('../plugins/radio/manifest.json', import.meta.url), 'utf8'));
 
@@ -47,6 +54,31 @@ test('auto-detects PLS and deduplicates URLs', () => {
     'stations.txt',
   );
   assert.equal(stations.length, 1);
+});
+
+test('normalizes station locations and folder/group collections for radio organization', () => {
+  const stations = normalizeRadioStations([{
+    id: 'station-1',
+    name: 'Station One',
+    url: 'https://radio.example/live',
+    folderId: 'folder-1',
+    groupId: 'group-1',
+  }]);
+  assert.equal(stations[0].folderId, 'folder-1');
+  assert.equal(stations[0].groupId, 'group-1');
+
+  const folders = normalizeRadioFolders([{
+    id: 'folder-1',
+    name: 'Favorites',
+    parentId: null,
+    groupId: 'group-1',
+  }]);
+  assert.equal(folders[0].name, 'Favorites');
+  assert.equal(folders[0].groupId, 'group-1');
+
+  const groups = normalizeRadioGroups([{ id: 'group-1', name: 'News', isCollapsed: true }]);
+  assert.equal(groups[0].name, 'News');
+  assert.equal(groups[0].isCollapsed, true);
 });
 
 test('adds stations without duplicating already saved stream URLs', () => {

@@ -89,6 +89,6 @@ The Worker entry calls `registerPlugin({ onEnable, onPlaybackChanged, onSettings
 
 ## Radio example
 
-Internet radio is an installable module plugin in `plugins/radio/`, not code registered inside `App.tsx`. It imports local M3U/M3U8/PLS station lists and calls the generic `player.playStream` capability. Native playback accepts direct HTTP/HTTPS audio stream URLs; HLS and remote playlist URLs are not supported.
+Internet radio is an installable module plugin in `plugins/radio/`, not code registered inside `App.tsx`. It imports local M3U/M3U8/PLS station lists and calls the generic `player.playStream` capability. Radio stations can be organized into station cards, nested folders and collapsible groups; the plugin stores those collections in its own plugin storage. Native playback accepts direct HTTP/HTTPS audio stream URLs; HLS and remote playlist URLs are not supported.
 
 The Discord RPC integration remains a separate existing built-in native integration; it is not an external plugin and its existing preferences and controls are unchanged.
