@@ -188,76 +188,54 @@ export function activate(api) {
         let errorMessage = '';
         let loading = false;
         let selectedFolderId = null;
-        let expandedMenus = new Set();
         let searchInput;
         let list;
         let feedback;
         let importButton;
-        let createFolderButton;
-        let createGroupButton;
-        let count;
         let dialogHost;
+        let actionMenu = null;
+        let actionMenuPointerHandler = null;
+        let actionMenuViewportHandler = null;
         let pendingDialogFinish = null;
         let disposed = false;
 
         const isRussian = pluginApi.language === 'ru';
         const label = (ru, en) => isRussian ? ru : en;
-        const styles = makeElement('style');
-        styles.textContent = `
-          .amp-radio{box-sizing:border-box;height:100%;display:flex;flex-direction:column;min-height:0;padding:22px 24px;color:var(--md-sys-color-on-surface,#f2f0f7);font:inherit}
-          .amp-radio *{box-sizing:border-box}.amp-radio-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding-bottom:18px;border-bottom:1px solid color-mix(in srgb,currentColor 12%,transparent)}
-          .amp-radio-title{min-width:180px;flex:1}.amp-radio-title h2{margin:0;font-size:20px;font-weight:750}.amp-radio-title p{margin:5px 0 0;color:var(--md-sys-color-on-surface-variant,#b9b5c2);font-size:12px}
-          .amp-radio-count{display:inline-flex;margin-left:8px;padding:2px 9px;border-radius:999px;background:color-mix(in srgb,var(--md-sys-color-primary,#b9a0ff) 15%,transparent);color:var(--md-sys-color-primary,#b9a0ff);font-size:11px;vertical-align:middle}
-          .amp-radio-search{width:min(220px,40vw);height:38px;padding:0 12px;border:1px solid color-mix(in srgb,currentColor 18%,transparent);border-radius:999px;background:var(--md-sys-color-surface-container,#25232b);color:inherit;outline:none}
-          .amp-radio-search:focus{border-color:var(--md-sys-color-primary,#b9a0ff)}.amp-radio-button{height:38px;padding:0 14px;border:0;border-radius:999px;background:var(--md-sys-color-primary,#b9a0ff);color:var(--md-sys-color-on-primary,#201632);font:inherit;font-size:12px;font-weight:700;cursor:pointer;white-space:nowrap}
-          .amp-radio-button.secondary{border:1px solid color-mix(in srgb,currentColor 15%,transparent);background:var(--md-sys-color-surface-container,#25232b);color:inherit}.amp-radio-button:disabled{opacity:.55;cursor:wait}
-          .amp-radio-feedback{margin:12px 0 0;padding:10px 12px;border-radius:12px;background:rgba(230,70,70,.12);color:#ff9999;font-size:12px}
-          .amp-radio-crumbs{display:flex;align-items:center;gap:7px;min-height:44px;overflow:auto;color:var(--md-sys-color-on-surface-variant,#b9b5c2);font-size:12px;white-space:nowrap}
-          .amp-radio-crumb{padding:5px 9px;border:0;border-radius:999px;background:transparent;color:inherit;font:inherit;cursor:pointer}.amp-radio-crumb:hover,.amp-radio-crumb[aria-current=true]{background:color-mix(in srgb,var(--md-sys-color-primary,#b9a0ff) 12%,transparent);color:var(--md-sys-color-on-surface,#f2f0f7)}
-          .amp-radio-section{margin:4px 0 16px}.amp-radio-section-head{display:flex;align-items:center;gap:9px;margin:8px 0 10px}.amp-radio-section-toggle{display:flex;align-items:center;gap:9px;min-width:0;flex:1;padding:5px 0;border:0;background:transparent;color:inherit;text-align:left;font:inherit;cursor:pointer}.amp-radio-section-head strong{font-size:14px}.amp-radio-section-head small{color:var(--md-sys-color-on-surface-variant,#b9b5c2);font-size:11px}.amp-radio-section-actions{display:flex;gap:3px}
-          .amp-radio-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,310px),1fr));align-content:start;gap:12px;min-height:0}
-          .amp-radio-card{position:relative;display:flex;align-items:center;gap:12px;min-width:0;padding:12px;border:1px solid color-mix(in srgb,currentColor 14%,transparent);border-radius:18px;background:var(--md-sys-color-surface-container-low,#201e25)}
-          .amp-radio-card[data-active=true]{border-color:color-mix(in srgb,var(--md-sys-color-primary,#b9a0ff) 55%,transparent);background:color-mix(in srgb,var(--md-sys-color-primary,#b9a0ff) 8%,var(--md-sys-color-surface-container-low,#201e25))}
-          .amp-radio-card.folder{min-height:86px;cursor:pointer}.amp-radio-card.folder:hover{border-color:color-mix(in srgb,var(--md-sys-color-primary,#b9a0ff) 45%,transparent)}
-          .amp-radio-mark{display:grid;place-items:center;width:48px;height:48px;flex:none;border-radius:14px;background:color-mix(in srgb,var(--md-sys-color-primary,#b9a0ff) 16%,var(--md-sys-color-surface-container,#25232b));font-size:23px;color:var(--md-sys-color-primary,#b9a0ff)}
-          .amp-radio-meta{min-width:0;flex:1}.amp-radio-meta strong,.amp-radio-meta small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.amp-radio-meta strong{font-size:13px}.amp-radio-meta small{margin-top:5px;color:var(--md-sys-color-on-surface-variant,#b9b5c2);font-size:10px}
-          .amp-radio-actions{display:flex;align-items:center;gap:4px}.amp-radio-icon{display:grid;place-items:center;width:34px;height:34px;border:0;border-radius:50%;background:transparent;color:inherit;font:inherit;cursor:pointer}.amp-radio-icon:hover{background:color-mix(in srgb,currentColor 10%,transparent)}.amp-radio-icon:disabled{opacity:.35;cursor:default}.amp-radio-play{background:var(--md-sys-color-primary,#b9a0ff);color:var(--md-sys-color-on-primary,#201632);font-size:15px}.amp-radio-play:hover{background:var(--md-sys-color-primary,#b9a0ff)}
-          .amp-radio-menu{position:absolute;z-index:3;right:8px;top:calc(100% - 4px);display:grid;gap:8px;width:min(270px,calc(100vw - 48px));padding:12px;border:1px solid color-mix(in srgb,currentColor 16%,transparent);border-radius:14px;background:var(--md-sys-color-surface-container-high,#302d36);box-shadow:0 12px 32px #0005}.amp-radio-menu label{display:grid;gap:5px;color:var(--md-sys-color-on-surface-variant,#b9b5c2);font-size:10px}.amp-radio-menu select{width:100%;padding:8px;border:1px solid color-mix(in srgb,currentColor 16%,transparent);border-radius:8px;background:var(--md-sys-color-surface-container,#25232b);color:inherit;font:inherit;font-size:11px}.amp-radio-menu-buttons{display:flex;justify-content:flex-end;gap:6px}.amp-radio-menu-buttons button{padding:6px 9px;border:0;border-radius:8px;background:transparent;color:inherit;font:inherit;font-size:11px;cursor:pointer}.amp-radio-menu-buttons button:hover{background:color-mix(in srgb,currentColor 10%,transparent)}.amp-radio-menu-buttons .danger{color:#ff8888}
-          .amp-radio-empty{grid-column:1/-1;display:grid;place-content:center;min-height:150px;padding:24px;border:1px dashed color-mix(in srgb,currentColor 20%,transparent);border-radius:22px;text-align:center;color:var(--md-sys-color-on-surface-variant,#b9b5c2);font-size:12px}
-          .amp-radio-dialog-backdrop{position:fixed;inset:0;z-index:10000;display:grid;place-items:center;padding:20px;background:#0009}.amp-radio-dialog{width:min(420px,100%);padding:20px;border:1px solid color-mix(in srgb,currentColor 16%,transparent);border-radius:20px;background:var(--md-sys-color-surface-container-high,#302d36);box-shadow:0 20px 60px #0008}.amp-radio-dialog h3{margin:0 0 14px;font-size:16px}.amp-radio-dialog input{width:100%;height:42px;padding:0 12px;border:1px solid color-mix(in srgb,currentColor 18%,transparent);border-radius:10px;background:var(--md-sys-color-surface-container,#25232b);color:inherit;font:inherit}.amp-radio-dialog-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}.amp-radio-dialog-actions button{height:36px;padding:0 14px;border:0;border-radius:999px;background:transparent;color:inherit;font:inherit;font-size:12px;cursor:pointer}.amp-radio-dialog-actions button[type=submit]{background:var(--md-sys-color-primary,#b9a0ff);color:var(--md-sys-color-on-primary,#201632)}
-          @media(max-width:700px){.amp-radio{padding:16px}.amp-radio-search{order:4;width:100%}.amp-radio-head{gap:8px}.amp-radio-title{width:100%}}
-        `;
-        const root = makeElement('section', 'amp-radio');
-        const header = makeElement('header', 'amp-radio-head');
-        const titleWrap = makeElement('div', 'amp-radio-title');
-        const title = makeElement('h2', '', label('Интернет-радио', 'Internet radio'));
-        count = makeElement('span', 'amp-radio-count', '0');
-        title.append(count);
-        titleWrap.append(title, makeElement('p', '', label('Станции из M3U, M3U8 и PLS', 'Stations from M3U, M3U8 and PLS')));
-        searchInput = makeElement('input', 'amp-radio-search');
+        const root = makeElement('section', 'flex-1 flex flex-col h-full min-h-0 bg-md3-surface p-6 overflow-y-auto custom-scrollbar select-none');
+        const header = makeElement('div', 'flex flex-wrap items-center justify-between mb-6 pb-4 border-b border-md3-outline-variant/15 gap-4');
+        const titleWrap = makeElement('div', 'min-w-0 flex-1');
+        const title = makeElement('h2', 'text-xl font-bold text-md3-on-surface', label('Радио', 'Radio'));
+        titleWrap.append(title);
+        searchInput = makeElement('input', 'h-9 w-56 rounded-full border border-md3-outline-variant/25 bg-md3-surface-container px-3 text-xs text-md3-on-surface placeholder:text-md3-on-surface-variant/70 outline-none focus:border-md3-primary');
         searchInput.type = 'search';
-        searchInput.placeholder = label('Поиск станций', 'Search stations');
+        searchInput.placeholder = label('Поиск станций…', 'Search stations…');
         searchInput.setAttribute('aria-label', searchInput.placeholder);
         searchInput.addEventListener('input', () => { query = searchInput.value.trim().toLocaleLowerCase(); render(); });
-        importButton = makeElement('button', 'amp-radio-button', label('Импортировать', 'Import stations'));
+        const toolbar = makeElement('div', 'flex items-center gap-2 sm:gap-3 shrink-0 ml-auto');
+        const importGroup = makeElement('div', 'flex items-center gap-1 p-1 rounded-full bg-md3-surface-container/70 border border-md3-outline-variant/20 shadow-xs');
+        importButton = makeElement('button', 'flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-full text-md3-on-surface-variant hover:text-md3-on-surface hover:bg-md3-surface-container-high text-xs font-semibold transition-all cursor-pointer', label('Импорт', 'Import'));
         importButton.type = 'button';
-        importButton.addEventListener('click', () => { void importFiles(); });
-        createFolderButton = makeElement('button', 'amp-radio-button secondary', label('＋ Папка', '＋ Folder'));
-        createFolderButton.type = 'button';
-        createFolderButton.addEventListener('click', () => { void createFolder(); });
-        createGroupButton = makeElement('button', 'amp-radio-button secondary', label('＋ Группа', '＋ Group'));
-        createGroupButton.type = 'button';
-        createGroupButton.addEventListener('click', () => { void createGroup(); });
-        header.append(titleWrap, searchInput, createFolderButton, createGroupButton, importButton);
-        feedback = makeElement('div', 'amp-radio-feedback');
+        importButton.addEventListener('click', () => {
+          const folder = getFolder(selectedFolderId);
+          void importFiles(folder?.id ?? null, folder ? getFolderGroupId(folder) : null);
+        });
+        importGroup.append(importButton);
+        const divider = makeElement('div', 'h-5 w-px bg-md3-outline-variant/30 hidden sm:block');
+        const createButton = makeElement('button', 'flex h-9 items-center justify-center gap-2 rounded-full bg-md3-primary px-4 text-xs font-semibold text-md3-on-primary shadow-md transition-all hover:opacity-90 cursor-pointer', `＋ ${label('Создать', 'Create')}`);
+        createButton.type = 'button';
+        createButton.setAttribute('aria-haspopup', 'menu');
+        createButton.addEventListener('click', () => openCreationMenu(createButton));
+        toolbar.append(importGroup, divider, createButton);
+        header.append(titleWrap, searchInput, toolbar);
+        feedback = makeElement('div', 'mt-3 rounded-xl border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-400');
         feedback.setAttribute('role', 'alert');
         feedback.hidden = true;
-        const crumbs = makeElement('nav', 'amp-radio-crumbs');
+        const crumbs = makeElement('nav', 'flex items-center gap-2 mb-5 text-xs text-md3-on-surface-variant');
         crumbs.setAttribute('aria-label', label('Путь по папкам', 'Folder path'));
-        list = makeElement('div');
-        root.append(header, feedback, crumbs, list);
-        container.replaceChildren(styles, root);
-
+        list = makeElement('div', 'flex flex-col gap-6 mb-8');
+        dialogHost = makeElement('div');
+        root.append(header, feedback, crumbs, list, dialogHost);
+        container.replaceChildren(root);
         const getFolder = id => folders.find(folder => folder.id === id) ?? null;
         const getGroup = id => groups.find(group => group.id === id) ?? null;
         const getFolderPath = folder => {
@@ -286,10 +264,6 @@ export function activate(api) {
           }
           return result;
         };
-        const getFolderStationCount = folderId => {
-          const ids = getDescendantFolderIds(folderId);
-          return stations.filter(station => ids.has(station.folderId)).length;
-        };
         const getFolderLabel = folder => getFolderPath(folder).map(item => item.name).join(' / ');
         const persist = () => {
           pluginApi.storage.set('stations', stations);
@@ -304,20 +278,20 @@ export function activate(api) {
           render();
         };
         const showError = message => { errorMessage = message; render(); };
-        const closeMenus = () => { expandedMenus = new Set(); };
+        const closeMenus = () => closeActionMenu();
         const createNameDialog = (heading, initial = '') => new Promise(resolve => {
-          const backdrop = makeElement('div', 'amp-radio-dialog-backdrop');
-          const form = makeElement('form', 'amp-radio-dialog');
-          const titleNode = makeElement('h3', '', heading);
-          const input = makeElement('input');
+          const backdrop = makeElement('div', 'fixed inset-0 z-[100] flex items-center justify-center bg-black/60 p-4');
+          const form = makeElement('form', 'w-full max-w-md rounded-2xl border border-md3-outline-variant/20 bg-md3-surface-container p-5 shadow-2xl');
+          const titleNode = makeElement('h3', 'text-sm font-bold text-md3-on-surface', heading);
+          const input = makeElement('input', 'mt-4 w-full rounded-xl border border-md3-outline-variant/25 bg-md3-surface px-3 py-2.5 text-sm text-md3-on-surface outline-none focus:border-md3-primary');
           input.type = 'text';
           input.maxLength = 100;
           input.value = initial;
           input.setAttribute('aria-label', heading);
-          const actions = makeElement('div', 'amp-radio-dialog-actions');
-          const cancel = makeElement('button', '', label('Отмена', 'Cancel'));
+          const actions = makeElement('div', 'mt-5 flex justify-end gap-2');
+          const cancel = makeElement('button', 'rounded-full px-4 py-2 text-xs font-semibold text-md3-on-surface-variant hover:bg-md3-surface-container-high', label('Отмена', 'Cancel'));
           cancel.type = 'button';
-          const save = makeElement('button', '', label('Сохранить', 'Save'));
+          const save = makeElement('button', 'rounded-full bg-md3-primary px-4 py-2 text-xs font-semibold text-md3-on-primary hover:opacity-90', label('Сохранить', 'Save'));
           save.type = 'submit';
           actions.append(cancel, save);
           form.append(titleNode, input, actions);
@@ -461,7 +435,7 @@ export function activate(api) {
           if (playback.pluginId === pluginApi.pluginId && playback.itemId === stationId) pluginApi.player.stop();
           setData(stations.filter(station => station.id !== stationId));
         };
-        async function importFiles() {
+        async function importFiles(targetFolderId = null, targetGroupId = null) {
           errorMessage = '';
           loading = true;
           render();
@@ -469,10 +443,12 @@ export function activate(api) {
             const files = await pluginApi.files.openTextFiles({ extensions: ['m3u', 'm3u8', 'pls'], multiple: true, maxFiles: 10, maxBytesPerFile: 2_000_000 });
             if (!files.length) return;
             if (files.length > 10) throw new Error(label('За один раз можно импортировать не более 10 файлов.', 'You can import up to 10 files at a time.'));
+            const originalCount = stations.length;
             let next = stations;
             for (const file of files) next = createRadioStations(parseRadioPlaylist(file.text, file.name), file.name, next);
-            if (next.length === stations.length) throw new Error(label('В файлах не найдены новые прямые HTTP/HTTPS-ссылки на потоки.', 'No new direct HTTP/HTTPS stream links were found.'));
-            setData(next);
+            const additions = next.slice(originalCount).map(station => ({ ...station, folderId: targetFolderId, groupId: targetGroupId }));
+            if (!additions.length) throw new Error(label('В файлах не найдены новые прямые HTTP/HTTPS-ссылки на потоки.', 'No new direct HTTP/HTTPS stream links were found.'));
+            setData([...stations, ...additions]);
           } catch (error) {
             errorMessage = error instanceof Error ? error.message : String(error);
           } finally {
@@ -480,249 +456,387 @@ export function activate(api) {
             render();
           }
         }
-        const createEmpty = message => {
-          const empty = makeElement('div', 'amp-radio-empty', message);
+        const appendIcon = (parent, name, className = 'h-4 w-4') => {
+          const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+          svg.setAttribute('viewBox', '0 0 24 24');
+          svg.setAttribute('fill', 'none');
+          svg.setAttribute('stroke', 'currentColor');
+          svg.setAttribute('stroke-width', '1.8');
+          svg.setAttribute('stroke-linecap', 'round');
+          svg.setAttribute('stroke-linejoin', 'round');
+          svg.setAttribute('aria-hidden', 'true');
+          svg.setAttribute('class', className);
+          const paths = {
+            radio: [['circle', 'cx', '12', 'cy', '12', 'r', '2'], ['path', 'd', 'M5.6 5.6a9 9 0 0 0 0 12.8'], ['path', 'd', 'M18.4 5.6a9 9 0 0 1 0 12.8'], ['path', 'd', 'M2.8 2.8a13 13 0 0 0 0 18.4'], ['path', 'd', 'M21.2 2.8a13 13 0 0 1 0 18.4']],
+            folder: [['path', 'd', 'M3 6.5A1.5 1.5 0 0 1 4.5 5H10l2 2h7.5A1.5 1.5 0 0 1 21 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z']],
+            layers: [['path', 'd', 'm12 3 9 5-9 5-9-5z'], ['path', 'd', 'm3 12 9 5 9-5'], ['path', 'd', 'm3 16 9 5 9-5']],
+            play: [['path', 'd', 'm8 5 11 7-11 7z']],
+            pause: [['path', 'd', 'M8 5v14'], ['path', 'd', 'M16 5v14']],
+            plus: [['path', 'd', 'M12 5v14'], ['path', 'd', 'M5 12h14']],
+            pencil: [['path', 'd', 'm16 4 4 4L8 20l-5 1 1-5z'], ['path', 'd', 'm14 6 4 4']],
+            trash: [['path', 'd', 'M3 6h18'], ['path', 'd', 'M8 6V4h8v2'], ['path', 'd', 'm19 6-1 14H6L5 6'], ['path', 'd', 'M10 11v5'], ['path', 'd', 'M14 11v5']],
+            chevron: [['path', 'd', 'm7 10 5 5 5-5']],
+            arrowUp: [['path', 'd', 'm6 12 6-6 6 6'], ['path', 'd', 'M12 6v13']],
+            arrowDown: [['path', 'd', 'm6 12 6 6 6-6'], ['path', 'd', 'M12 18V5']],
+            import: [['path', 'd', 'M12 3v12'], ['path', 'd', 'm7 10 5 5 5-5'], ['path', 'd', 'M5 21h14']],
+            more: [['circle', 'cx', '5', 'cy', '12', 'r', '1'], ['circle', 'cx', '12', 'cy', '12', 'r', '1'], ['circle', 'cx', '19', 'cy', '12', 'r', '1']],
+          }[name] ?? [];
+          for (const [tag, ...pairs] of paths) {
+            const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+            for (let index = 0; index < pairs.length; index += 2) node.setAttribute(pairs[index], pairs[index + 1]);
+            svg.append(node);
+          }
+          parent.append(svg);
+          return svg;
+        };
+        const closeActionMenu = () => {
+          if (actionMenuPointerHandler) document.removeEventListener('pointerdown', actionMenuPointerHandler, true);
+          if (actionMenuViewportHandler) {
+            window.removeEventListener('resize', actionMenuViewportHandler);
+            window.removeEventListener('scroll', actionMenuViewportHandler, true);
+          }
+          actionMenuPointerHandler = null;
+          actionMenuViewportHandler = null;
+          actionMenu?.remove();
+          actionMenu = null;
+        };
+        const openActionMenu = (anchor, options, pointer = null) => {
+          closeActionMenu();
+          const menu = makeElement('div', 'fixed z-[100] min-w-[13rem] max-w-[calc(100vw-24px)] max-h-[calc(100vh-24px)] overflow-y-auto rounded-2xl border border-md3-outline-variant/25 bg-md3-surface-container/95 p-1.5 shadow-2xl backdrop-blur-xl');
+          menu.setAttribute('role', 'menu');
+          menu.style.width = 'min(16rem, calc(100vw - 24px))';
+          menu.style.visibility = 'hidden';
+          document.body.append(menu);
+          actionMenu = menu;
+          for (const option of options) {
+            if (option.kind === 'separator') {
+              menu.append(makeElement('div', 'my-1.5 h-px bg-md3-outline-variant/20'));
+              continue;
+            }
+            if (option.kind === 'heading') {
+              menu.append(makeElement('div', 'px-3 pb-1 pt-2 text-[10px] font-bold uppercase tracking-wider text-md3-on-surface-variant/70', option.label));
+              continue;
+            }
+            const button = makeElement('button', `flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium transition-colors ${option.danger ? 'text-red-400 hover:bg-red-500/10' : 'text-md3-on-surface hover:bg-md3-surface-container-high'}`);
+            button.type = 'button';
+            button.setAttribute('role', 'menuitem');
+            button.title = option.title ?? option.label;
+            const iconBox = makeElement('span', `flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${option.danger ? 'bg-red-500/10 text-red-400' : 'bg-md3-surface-container-high text-md3-primary'}`);
+            if (option.icon === 'folder') appendIcon(iconBox, 'folder', 'h-4 w-4');
+            else if (option.icon === 'group') appendIcon(iconBox, 'layers', 'h-4 w-4');
+            else if (option.icon === 'import') appendIcon(iconBox, 'import', 'h-4 w-4');
+            else if (option.icon === 'rename') appendIcon(iconBox, 'pencil', 'h-4 w-4');
+            else if (option.icon === 'delete') appendIcon(iconBox, 'trash', 'h-4 w-4');
+            else if (option.icon === 'play') appendIcon(iconBox, 'play', 'h-4 w-4');
+            else if (option.icon === 'radio') appendIcon(iconBox, 'radio', 'h-4 w-4');
+            else iconBox.textContent = option.icon ?? '•';
+            const text = makeElement('span', 'min-w-0 flex-1 truncate', option.label);
+            button.append(iconBox, text);
+            button.addEventListener('click', () => {
+              closeActionMenu();
+              option.onSelect?.();
+            });
+            menu.append(button);
+          }
+          const anchorRect = pointer
+            ? { left: pointer.x, right: pointer.x, top: pointer.y, bottom: pointer.y }
+            : anchor.getBoundingClientRect();
+          const menuRect = menu.getBoundingClientRect();
+          const left = Math.min(Math.max(12, anchorRect.right - menuRect.width), window.innerWidth - menuRect.width - 12);
+          const topBelow = anchorRect.bottom + 8;
+          const top = topBelow + menuRect.height <= window.innerHeight - 12
+            ? topBelow
+            : Math.max(12, anchorRect.top - menuRect.height - 8);
+          menu.style.left = `${left}px`;
+          menu.style.top = `${top}px`;
+          menu.style.visibility = 'visible';
+          actionMenuPointerHandler = event => {
+            if (!menu.contains(event.target) && !(anchor?.contains?.(event.target))) closeActionMenu();
+          };
+          actionMenuViewportHandler = () => closeActionMenu();
+          document.addEventListener('pointerdown', actionMenuPointerHandler, true);
+          window.addEventListener('resize', actionMenuViewportHandler);
+          window.addEventListener('scroll', actionMenuViewportHandler, true);
+        };
+        const openCreationMenu = anchor => {
+          const folder = getFolder(selectedFolderId);
+          const options = folder
+            ? [
+              { label: label('Подпапку', 'Subfolder'), icon: 'folder', onSelect: () => { void createFolder(folder.id, getFolderGroupId(folder)); } },
+              { label: label('Импортировать сюда', 'Import into this folder'), icon: 'import', onSelect: () => { void importFiles(folder.id, getFolderGroupId(folder)); } },
+            ]
+            : [
+              { label: label('Папку', 'Folder'), icon: 'folder', onSelect: () => { void createFolder(null, null); } },
+              { label: label('Группу', 'Group'), icon: 'group', onSelect: () => { void createGroup(); } },
+            ];
+          openActionMenu(anchor, options);
+        };
+        const createEmpty = (message, withCreate = false) => {
+          const empty = makeElement('div', 'flex flex-col items-center justify-center rounded-3xl border-2 border-dashed border-md3-outline-variant/20 px-8 py-12 text-center');
+          appendIcon(empty, 'radio', 'mb-3 h-12 w-12 text-md3-on-surface-variant/30');
+          empty.append(makeElement('p', 'mb-1 text-sm font-semibold text-md3-on-surface', message));
+          if (withCreate) {
+            const create = makeElement('button', 'mt-4 flex h-9 items-center justify-center gap-2 rounded-full bg-md3-primary px-4 text-xs font-semibold text-md3-on-primary shadow-md transition-all hover:opacity-90 cursor-pointer', `＋ ${label('Создать', 'Create')}`);
+            create.type = 'button';
+            create.addEventListener('click', () => openCreationMenu(create));
+            empty.append(create);
+          }
           return empty;
         };
-        const createMenu = (kind, item) => {
-          const menu = makeElement('div', 'amp-radio-menu');
-          const destinationLabel = makeElement('label', '', label('Переместить в', 'Move to'));
-          const destination = makeElement('select');
-          const addOption = (value, text, depth = 0) => {
-            const option = makeElement('option', '', `${'　'.repeat(depth)}${text}`);
-            option.value = value;
-            destination.append(option);
-          };
-          if (kind === 'station') {
-            addOption('', label('Все станции', 'All stations'));
-            groups.forEach(group => addOption(`group:${group.id}`, `${label('Группа', 'Group')}: ${group.name}`));
-            folders.forEach(folder => addOption(`folder:${folder.id}`, `${label('Папка', 'Folder')}: ${getFolderLabel(folder)}`));
-            const currentValue = item.folderId ? `folder:${item.folderId}` : item.groupId ? `group:${item.groupId}` : '';
-            destination.value = currentValue;
-            destination.addEventListener('change', () => { setStationLocation(item.id, destination.value); });
-          } else {
-            const descendantIds = getDescendantFolderIds(item.id);
-            addOption('', label('Корень без группы', 'Ungrouped root'));
-            groups.forEach(group => addOption(`group:${group.id}`, `${label('Группа', 'Group')}: ${group.name}`));
-            folders.filter(folder => !descendantIds.has(folder.id)).forEach(folder => {
-              addOption(`folder:${folder.id}`, `${label('Папка', 'Folder')}: ${getFolderLabel(folder)}`);
-            });
-            destination.value = item.parentId ? `folder:${item.parentId}` : item.groupId ? `group:${item.groupId}` : '';
-            destination.addEventListener('change', () => { moveFolder(item, destination.value); });
-          }
-          destinationLabel.append(destination);
-          const buttons = makeElement('div', 'amp-radio-menu-buttons');
-          const rename = makeElement('button', '', label('Переименовать', 'Rename'));
-          rename.type = 'button';
-          rename.addEventListener('click', () => {
-            closeMenus();
-            if (kind === 'folder') void renameFolder(item);
-            else void renameStation(item);
-          });
-          buttons.append(rename);
-          const remove = makeElement('button', 'danger', kind === 'folder' ? label('Удалить папку', 'Delete folder') : label('Удалить станцию', 'Remove station'));
-          remove.type = 'button';
-          remove.addEventListener('click', () => {
-            closeMenus();
-            if (kind === 'folder') deleteFolder(item);
-            else removeStation(item.id);
-          });
-          buttons.append(remove);
-          menu.append(destinationLabel, buttons);
-          return menu;
+        const openStationMenu = (station, anchor, pointer = null) => {
+          const options = [
+            { label: label('Переименовать станцию', 'Rename station'), icon: 'rename', onSelect: () => { void renameStation(station); } },
+            { kind: 'separator' },
+            { kind: 'heading', label: label('Переместить в', 'Move to') },
+            { label: label('Общие станции', 'Ungrouped stations'), icon: 'radio', onSelect: () => setStationLocation(station.id, '') },
+            ...groups.map(group => ({ label: `${label('Группа', 'Group')}: ${group.name}`, icon: 'group', onSelect: () => setStationLocation(station.id, `group:${group.id}`) })),
+            ...folders.map(folder => ({ label: `${label('Папка', 'Folder')}: ${getFolderLabel(folder)}`, icon: 'folder', title: getFolderLabel(folder), onSelect: () => setStationLocation(station.id, `folder:${folder.id}`) })),
+            { kind: 'separator' },
+            { label: label('Удалить станцию', 'Remove station'), icon: 'delete', danger: true, onSelect: () => removeStation(station.id) },
+          ];
+          openActionMenu(anchor, options, pointer);
+        };
+        const openFolderMenu = (folder, anchor, pointer = null) => {
+          const descendantIds = getDescendantFolderIds(folder.id);
+          const options = [
+            { label: label('Переименовать папку', 'Rename folder'), icon: 'rename', onSelect: () => { void renameFolder(folder); } },
+            { kind: 'separator' },
+            { kind: 'heading', label: label('Переместить папку в', 'Move folder to') },
+            { label: label('Корень без группы', 'Ungrouped root'), icon: 'folder', onSelect: () => moveFolder(folder, '') },
+            ...groups.map(group => ({ label: `${label('Группа', 'Group')}: ${group.name}`, icon: 'group', onSelect: () => moveFolder(folder, `group:${group.id}`) })),
+            ...folders.filter(target => !descendantIds.has(target.id)).map(target => ({
+              label: `${label('Папка', 'Folder')}: ${getFolderLabel(target)}`,
+              icon: 'folder',
+              title: getFolderLabel(target),
+              onSelect: () => moveFolder(folder, `folder:${target.id}`),
+            })),
+            { kind: 'separator' },
+            { label: label('Удалить папку', 'Delete folder'), icon: 'delete', danger: true, onSelect: () => deleteFolder(folder) },
+          ];
+          openActionMenu(anchor, options, pointer);
         };
         const createStationCard = station => {
           const active = playback.pluginId === pluginApi.pluginId && playback.itemId === station.id;
-          const card = makeElement('article', 'amp-radio-card');
-          card.dataset.active = String(active);
-          const mark = makeElement('div', 'amp-radio-mark', '◉');
-          const meta = makeElement('div', 'amp-radio-meta');
-          meta.append(makeElement('strong', '', station.name), makeElement('small', '', station.url));
-          if (station.sourceFile) meta.append(makeElement('small', '', `${label('Источник: ', 'Source: ')}${station.sourceFile}`));
-          const actions = makeElement('div', 'amp-radio-actions');
-          const play = makeElement('button', 'amp-radio-icon amp-radio-play', active && playback.isPlaying ? 'Ⅱ' : '▶');
-          play.type = 'button';
-          play.title = active && playback.isPlaying ? label('Пауза', 'Pause') : label('Воспроизвести', 'Play');
-          play.setAttribute('aria-label', `${play.title}: ${station.name}`);
-          play.addEventListener('click', () => { void playStation(station); });
-          const more = makeElement('button', 'amp-radio-icon', '⋯');
-          more.type = 'button';
-          more.title = label('Действия со станцией', 'Station actions');
-          more.setAttribute('aria-label', `${more.title}: ${station.name}`);
-          more.addEventListener('click', event => {
+          const card = makeElement('article', 'group grid-card-optimized relative flex flex-col p-3 rounded-3xl transition-all duration-150 cursor-pointer select-none border touch-none bg-md3-surface-container-low hover:bg-md3-surface-container border-md3-outline-variant/15 hover:border-md3-primary/40 shadow-sm hover:shadow-md');
+          const art = makeElement('div', 'relative aspect-square w-full rounded-2xl overflow-hidden bg-md3-surface-container-highest mb-3 shadow-inner pointer-events-none transition-all duration-300 border border-md3-outline-variant/20');
+          art.style.background = 'radial-gradient(circle at 50% 45%, rgb(var(--md-sys-color-primary-rgb) / .24), transparent 42%), linear-gradient(145deg, rgb(var(--md-sys-color-primary-rgb) / .13), rgb(var(--md-sys-color-surface-container-highest-rgb) / .95))';
+          const mark = makeElement('div', 'pointer-events-none absolute inset-0 z-10 flex items-center justify-center transition-transform duration-300 group-hover:scale-105');
+          appendIcon(mark, 'radio', 'h-16 w-16 text-md3-primary drop-shadow-md transition-all duration-300');
+          art.append(mark);
+          if (active) art.append(makeElement('span', 'absolute left-2 top-2 rounded-full bg-black/60 px-2 py-0.5 text-[10px] font-semibold text-white/90 backdrop-blur-xs z-20', label('В эфире', 'On air')));
+          const actions = makeElement('div', 'pointer-events-auto absolute right-2 top-2 z-20 flex gap-1');
+          const menuButton = makeElement('button', 'flex h-9 w-9 items-center justify-center rounded-full bg-black/40 text-white shadow-lg backdrop-blur-sm opacity-100 sm:opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity');
+          menuButton.type = 'button';
+          menuButton.title = label('Действия со станцией', 'Station actions');
+          menuButton.setAttribute('aria-label', `${menuButton.title}: ${station.name}`);
+          appendIcon(menuButton, 'more', 'h-4 w-4');
+          menuButton.addEventListener('click', event => {
             event.stopPropagation();
-            if (expandedMenus.has(station.id)) expandedMenus.delete(station.id);
-            else expandedMenus = new Set([station.id]);
-            render();
+            openStationMenu(station, menuButton);
           });
-          actions.append(play, more);
-          card.append(mark, meta, actions);
-          if (expandedMenus.has(station.id)) card.append(createMenu('station', station));
+          actions.append(menuButton);
+          const play = makeElement('button', 'pointer-events-auto absolute bottom-2.5 right-2.5 z-20 flex h-11 w-11 items-center justify-center rounded-full bg-md3-primary text-md3-on-primary shadow-xl opacity-100 sm:opacity-0 group-hover:opacity-100 focus:opacity-100 hover:scale-110 active:scale-95 transition-all duration-200 cursor-pointer');
+          play.type = 'button';
+          play.title = active && playback.isPlaying ? label('Пауза', 'Pause') : label('Воспроизвести станцию', 'Play station');
+          play.setAttribute('aria-label', `${play.title}: ${station.name}`);
+          appendIcon(play, active && playback.isPlaying ? 'pause' : 'play', 'h-5 w-5 fill-current');
+          play.addEventListener('click', event => { event.stopPropagation(); void playStation(station); });
+          art.append(actions, play);
+          const meta = makeElement('div', 'min-w-0 pointer-events-none');
+          meta.append(makeElement('h3', 'font-bold text-sm text-md3-on-surface truncate transition-colors group-hover:text-md3-primary', station.name));
+          meta.append(makeElement('p', 'text-xs text-md3-on-surface-variant/80 truncate mt-0.5 font-medium', station.url));
+          card.append(art, meta);
+          card.addEventListener('click', () => { void playStation(station); });
+          card.addEventListener('contextmenu', event => {
+            event.preventDefault();
+            event.stopPropagation();
+            openStationMenu(station, card, { x: event.clientX, y: event.clientY });
+          });
           return card;
         };
         const createFolderCard = folder => {
-          const card = makeElement('article', 'amp-radio-card folder');
-          const mark = makeElement('div', 'amp-radio-mark', '▰');
-          const meta = makeElement('div', 'amp-radio-meta');
-          meta.append(makeElement('strong', '', folder.name), makeElement('small', '', `${getFolderStationCount(folder.id)} ${label('станций', 'stations')}`));
-          const actions = makeElement('div', 'amp-radio-actions');
-          const open = makeElement('button', 'amp-radio-icon amp-radio-play', '→');
-          open.type = 'button';
-          open.title = label('Открыть папку', 'Open folder');
-          open.setAttribute('aria-label', `${open.title}: ${folder.name}`);
-          open.addEventListener('click', event => { event.stopPropagation(); selectedFolderId = folder.id; closeMenus(); render(); });
-          const more = makeElement('button', 'amp-radio-icon', '⋯');
-          more.type = 'button';
-          more.title = label('Действия с папкой', 'Folder actions');
-          more.setAttribute('aria-label', `${more.title}: ${folder.name}`);
-          more.addEventListener('click', event => {
+          const card = makeElement('article', 'group grid-card-optimized relative flex flex-col p-3 rounded-3xl transition-all duration-150 cursor-pointer select-none border touch-none bg-md3-surface-container-low hover:bg-md3-surface-container border-md3-outline-variant/15 hover:border-md3-primary/40 shadow-sm hover:shadow-md');
+          const art = makeElement('div', 'relative aspect-square w-full rounded-2xl overflow-hidden bg-md3-surface-container-highest mb-3 shadow-inner pointer-events-none transition-all duration-300 border border-md3-outline-variant/20');
+          art.style.background = 'linear-gradient(145deg, rgb(var(--md-sys-color-primary-rgb) / .22), rgb(var(--md-sys-color-primary-rgb) / .08))';
+          const mark = makeElement('div', 'pointer-events-none absolute inset-0 z-10 flex items-center justify-center transition-transform duration-300 group-hover:scale-105');
+          appendIcon(mark, 'folder', 'h-16 w-16 text-md3-primary drop-shadow-md transition-all duration-300');
+          art.append(mark);
+          const actions = makeElement('div', 'pointer-events-auto absolute right-2 top-2 z-20');
+          const menuButton = makeElement('button', 'flex h-9 w-9 items-center justify-center rounded-full bg-black/40 text-white shadow-lg backdrop-blur-sm opacity-100 sm:opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity');
+          menuButton.type = 'button';
+          menuButton.title = label('Действия с папкой', 'Folder actions');
+          menuButton.setAttribute('aria-label', `${menuButton.title}: ${folder.name}`);
+          appendIcon(menuButton, 'more', 'h-4 w-4');
+          menuButton.addEventListener('click', event => {
             event.stopPropagation();
-            if (expandedMenus.has(folder.id)) expandedMenus.delete(folder.id);
-            else expandedMenus = new Set([folder.id]);
-            render();
+            openFolderMenu(folder, menuButton);
           });
-          actions.append(open, more);
-          card.append(mark, meta, actions);
-          card.addEventListener('click', event => {
-            if (event.target instanceof Element && event.target.closest('button, select, .amp-radio-menu')) return;
-            selectedFolderId = folder.id;
-            closeMenus();
-            render();
+          actions.append(menuButton);
+          art.append(actions);
+          const meta = makeElement('div', 'min-w-0 pointer-events-none');
+          meta.append(makeElement('h3', 'font-bold text-sm text-md3-on-surface truncate transition-colors group-hover:text-md3-primary', folder.name));
+          meta.append(makeElement('p', 'text-xs text-md3-on-surface-variant/80 truncate mt-0.5 font-medium', label('Папка', 'Folder')));
+          card.append(art, meta);
+          card.addEventListener('click', () => { selectedFolderId = folder.id; closeMenus(); render(); });
+          card.addEventListener('contextmenu', event => {
+            event.preventDefault();
+            event.stopPropagation();
+            openFolderMenu(folder, card, { x: event.clientX, y: event.clientY });
           });
-          if (expandedMenus.has(folder.id)) card.append(createMenu('folder', folder));
           return card;
         };
-        const createGroupSection = (group, groupFolders, groupStations) => {
-          const section = makeElement('section', 'amp-radio-section');
-          const orderedGroups = groups.slice().sort((a, b) => a.order - b.order);
-          const groupIndex = orderedGroups.findIndex(item => item.id === group.id);
-          const head = makeElement('header', 'amp-radio-section-head');
-          const toggle = makeElement('button', 'amp-radio-section-toggle');
+        const createItemGrid = (foldersInView, stationsInView) => {
+          const grid = makeElement('div', 'grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4');
+          foldersInView.forEach(folder => grid.append(createFolderCard(folder)));
+          stationsInView.forEach(station => grid.append(createStationCard(station)));
+          return grid;
+        };
+        const createGroupSection = (group, groupFolders, groupStations, groupIndex, groupCount) => {
+          const section = makeElement('section', 'relative rounded-3xl border transition-all duration-150 overflow-hidden border-md3-outline-variant/20 bg-md3-surface-container-lowest/50');
+          const headerRow = makeElement('div', 'w-full flex items-center justify-between px-4 py-3 bg-md3-surface-container/60 hover:bg-md3-surface-container cursor-pointer transition-colors');
+          const toggle = makeElement('button', 'flex min-w-0 flex-1 items-center gap-2.5 text-left text-sm font-bold text-md3-on-surface');
           toggle.type = 'button';
           toggle.setAttribute('aria-expanded', String(!group.isCollapsed));
-          const groupStationCount = stations.filter(station => station.groupId === group.id).length;
-          toggle.append(makeElement('span', '', group.isCollapsed ? '▸' : '▾'), makeElement('strong', '', group.name), makeElement('small', '', `${groupFolders.length} ${label('папок', 'folders')} · ${groupStationCount} ${label('станций', 'stations')}`));
-          toggle.addEventListener('click', () => {
-            setData(stations, folders, groups.map(item => item.id === group.id ? { ...item, isCollapsed: !item.isCollapsed } : item));
-          });
-          const actions = makeElement('div', 'amp-radio-section-actions');
+          appendIcon(toggle, 'chevron', `h-4 w-4 shrink-0 text-md3-primary transition-transform ${group.isCollapsed ? '-rotate-90' : ''}`);
+          const grip = makeElement('span', 'text-sm text-md3-on-surface-variant/40', '⋮⋮');
+          toggle.append(grip);
+          appendIcon(toggle, 'layers', 'h-4 w-4 shrink-0 text-md3-primary');
+          toggle.append(makeElement('span', 'truncate', group.name));
+          toggle.addEventListener('click', () => setData(stations, folders, groups.map(item => item.id === group.id ? { ...item, isCollapsed: !item.isCollapsed } : item)));
+          const controls = makeElement('div', 'flex items-center gap-1 shrink-0');
+          controls.addEventListener('click', event => event.stopPropagation());
+          const reorder = makeElement('div', 'flex items-center rounded-full border border-md3-outline-variant/20 bg-md3-surface-container-lowest/70 p-0.5');
           const moveGroup = delta => {
             const targetIndex = groupIndex + delta;
-            if (targetIndex < 0 || targetIndex >= orderedGroups.length) return;
-            const reordered = [...orderedGroups];
-            [reordered[groupIndex], reordered[targetIndex]] = [reordered[targetIndex], reordered[groupIndex]];
-            setData(stations, folders, reordered.map((item, index) => ({ ...item, order: index })));
+            if (targetIndex < 0 || targetIndex >= groupCount) return;
+            const ordered = groups.slice().sort((a, b) => a.order - b.order);
+            [ordered[groupIndex], ordered[targetIndex]] = [ordered[targetIndex], ordered[groupIndex]];
+            setData(stations, folders, ordered.map((item, index) => ({ ...item, order: index })));
           };
-          const moveUp = makeElement('button', 'amp-radio-icon', '↑');
-          moveUp.type = 'button';
-          moveUp.disabled = groupIndex <= 0;
-          moveUp.title = label('Переместить группу выше', 'Move group up');
-          moveUp.addEventListener('click', () => moveGroup(-1));
-          const moveDown = makeElement('button', 'amp-radio-icon', '↓');
-          moveDown.type = 'button';
-          moveDown.disabled = groupIndex >= orderedGroups.length - 1;
-          moveDown.title = label('Переместить группу ниже', 'Move group down');
-          moveDown.addEventListener('click', () => moveGroup(1));
-          const addFolder = makeElement('button', 'amp-radio-icon', '+');
-          addFolder.type = 'button';
-          addFolder.title = label('Создать папку в группе', 'Create a folder in this group');
-          addFolder.addEventListener('click', () => { void createFolder(null, group.id); });
-          const rename = makeElement('button', 'amp-radio-icon', '✎');
-          rename.type = 'button';
-          rename.title = label('Переименовать группу', 'Rename group');
-          rename.addEventListener('click', () => { void renameGroup(group); });
-          const remove = makeElement('button', 'amp-radio-icon', '×');
+          const up = makeElement('button', 'rounded-full p-1 text-md3-primary hover:bg-md3-primary/10 disabled:pointer-events-none disabled:opacity-25');
+          up.type = 'button';
+          up.disabled = groupIndex === 0;
+          up.title = label('Переместить группу выше', 'Move group up');
+          appendIcon(up, 'arrowUp', 'h-3.5 w-3.5');
+          up.addEventListener('click', () => moveGroup(-1));
+          const down = makeElement('button', 'rounded-full p-1 text-md3-primary hover:bg-md3-primary/10 disabled:pointer-events-none disabled:opacity-25');
+          down.type = 'button';
+          down.disabled = groupIndex === groupCount - 1;
+          down.title = label('Переместить группу ниже', 'Move group down');
+          appendIcon(down, 'arrowDown', 'h-3.5 w-3.5');
+          down.addEventListener('click', () => moveGroup(1));
+          reorder.append(up, down);
+          const add = makeElement('button', 'rounded-full p-1.5 text-md3-primary hover:bg-md3-primary/10 transition-colors');
+          add.type = 'button';
+          add.title = label('Добавить в группу', 'Add to group');
+          appendIcon(add, 'plus', 'h-3.5 w-3.5');
+          add.addEventListener('click', () => openActionMenu(add, [
+            { label: label('Папку', 'Folder'), icon: 'folder', onSelect: () => { void createFolder(null, group.id); } },
+            { label: label('Импортировать станции', 'Import stations'), icon: 'import', onSelect: () => { void importFiles(null, group.id); } },
+          ]));
+          const edit = makeElement('button', 'rounded-full p-1.5 text-md3-on-surface-variant hover:bg-md3-surface-container-high hover:text-md3-primary transition-colors');
+          edit.type = 'button';
+          edit.title = label('Переименовать группу', 'Rename group');
+          appendIcon(edit, 'pencil', 'h-3.5 w-3.5');
+          edit.addEventListener('click', () => { void renameGroup(group); });
+          const remove = makeElement('button', 'rounded-full p-1.5 text-md3-on-surface-variant hover:bg-red-500/10 hover:text-red-400 transition-colors');
           remove.type = 'button';
-          remove.title = label('Удалить группу', 'Delete group');
+          remove.title = label('Удалить группу (элементы сохранятся)', 'Delete group (items will be kept)');
+          appendIcon(remove, 'trash', 'h-3.5 w-3.5');
           remove.addEventListener('click', () => deleteGroup(group));
-          actions.append(moveUp, moveDown, addFolder, rename, remove);
-          head.append(toggle, actions);
-          section.append(head);
+          controls.append(reorder, add, edit, remove);
+          headerRow.append(toggle, controls);
+          section.append(headerRow);
           if (!group.isCollapsed) {
-            const grid = makeElement('div', 'amp-radio-grid');
-            groupFolders.forEach(folder => grid.append(createFolderCard(folder)));
-            groupStations.forEach(station => grid.append(createStationCard(station)));
-            if (!groupFolders.length && !groupStations.length) grid.append(createEmpty(label('Группа пуста. Создайте папку или переместите сюда станции.', 'This group is empty. Create a folder or move stations here.')));
-            section.append(grid);
+            const contents = makeElement('div', 'overflow-hidden border-t border-md3-outline-variant/15');
+            const inner = makeElement('div', 'p-4');
+            if (!groupFolders.length && !groupStations.length) {
+              const empty = makeElement('div', 'rounded-2xl border border-dashed border-md3-outline-variant/20 py-6 text-center text-xs text-md3-on-surface-variant/70');
+              empty.textContent = label('Переместите сюда станции или создайте папку через «+».', 'Move stations here or create a folder with “+”.');
+              inner.append(empty);
+            } else inner.append(createItemGrid(groupFolders, groupStations));
+            contents.append(inner);
+            section.append(contents);
           }
           return section;
         };
         function render() {
           if (disposed) return;
-          count.textContent = String(stations.length);
+          const currentFolder = getFolder(selectedFolderId);
+          if (selectedFolderId && !currentFolder) selectedFolderId = null;
+          const folder = getFolder(selectedFolderId);
+          title.textContent = folder?.name ?? label('Радио', 'Radio');
           importButton.disabled = loading;
-          importButton.textContent = loading ? label('Импорт…', 'Importing…') : label('Импортировать', 'Import stations');
+          importButton.textContent = loading ? label('Импорт…', 'Importing…') : label('Импорт', 'Import');
           feedback.textContent = errorMessage;
           feedback.hidden = !errorMessage;
-          createFolderButton.textContent = selectedFolderId ? label('＋ Подпапка', '＋ Subfolder') : label('＋ Папка', '＋ Folder');
-          const selectedFolder = getFolder(selectedFolderId);
-          if (selectedFolderId && !selectedFolder) selectedFolderId = null;
-          const currentFolder = getFolder(selectedFolderId);
-          const crumbs = [makeElement('button', 'amp-radio-crumb', label('Радио', 'Radio'))];
-          crumbs[0].type = 'button';
-          crumbs[0].addEventListener('click', () => { selectedFolderId = null; closeMenus(); render(); });
-          if (currentFolder) {
-            getFolderPath(currentFolder).forEach((folder, index, path) => {
-              crumbs.push(makeElement('span', '', '›'));
-              const button = makeElement('button', 'amp-radio-crumb', folder.name);
-              button.type = 'button';
-              if (index === path.length - 1) button.setAttribute('aria-current', 'true');
-              button.addEventListener('click', () => { selectedFolderId = folder.id; closeMenus(); render(); });
-              crumbs.push(button);
-            });
+          crumbs.replaceChildren();
+          if (folder) {
+            const rootCrumb = makeElement('button', 'rounded-full px-2.5 py-1 text-xs font-medium text-md3-on-surface-variant hover:bg-md3-surface-container-high hover:text-md3-on-surface transition-colors', label('Радио', 'Radio'));
+            rootCrumb.type = 'button';
+            rootCrumb.addEventListener('click', () => { selectedFolderId = null; closeMenus(); render(); });
+            crumbs.append(rootCrumb);
+            for (const part of getFolderPath(folder)) {
+              const arrow = makeElement('span', 'text-md3-on-surface-variant/40', '›');
+              const crumb = makeElement('button', 'rounded-full px-2.5 py-1 text-xs font-medium text-md3-on-surface-variant hover:bg-md3-surface-container-high hover:text-md3-on-surface transition-colors', part.name);
+              crumb.type = 'button';
+              if (part.id === folder.id) crumb.className = 'rounded-full bg-md3-primary/10 px-2.5 py-1 text-xs font-semibold text-md3-primary';
+              crumb.addEventListener('click', () => { selectedFolderId = part.id; closeMenus(); render(); });
+              crumbs.append(arrow, crumb);
+            }
           }
-          createFolderButton.hidden = false;
           list.replaceChildren();
           if (query) {
-            const results = stations.filter(station => `${station.name} ${station.url} ${station.sourceFile}`.toLocaleLowerCase().includes(query));
-            const grid = makeElement('div', 'amp-radio-grid');
-            results.forEach(station => grid.append(createStationCard(station)));
-            if (!results.length) grid.append(createEmpty(label('Станции не найдены. Измените запрос.', 'No stations found. Try another search.')));
-            list.append(grid);
+            const matches = stations.filter(station => `${station.name} ${station.url} ${station.sourceFile}`.toLocaleLowerCase().includes(query));
+            if (matches.length) list.append(createItemGrid([], matches));
+            else list.append(createEmpty(label('Радиостанции не найдены', 'No stations found')));
             return;
           }
-          if (currentFolder) {
-            const childFolders = folders.filter(folder => folder.parentId === currentFolder.id).sort((a, b) => a.order - b.order);
-            const directStations = stations.filter(station => station.folderId === currentFolder.id).sort((a, b) => a.name.localeCompare(b.name));
-            const grid = makeElement('div', 'amp-radio-grid');
-            childFolders.forEach(folder => grid.append(createFolderCard(folder)));
-            directStations.forEach(station => grid.append(createStationCard(station)));
-            if (!childFolders.length && !directStations.length) grid.append(createEmpty(label('Папка пока пуста. Импортируйте станции или создайте подпапку.', 'This folder is empty. Import stations or create a subfolder.')));
-            list.append(grid);
+          if (folder) {
+            const folderActions = makeElement('div', 'mb-4 flex items-center justify-between gap-3');
+            const folderHeading = makeElement('div', 'min-w-0');
+            folderHeading.append(makeElement('h3', 'text-base font-bold text-md3-on-surface', folder.name));
+            folderActions.append(folderHeading);
+            const createInFolder = makeElement('button', 'flex h-9 shrink-0 items-center justify-center gap-2 rounded-full bg-md3-primary px-4 text-xs font-semibold text-md3-on-primary shadow-md transition-all hover:opacity-90 cursor-pointer', `＋ ${label('Создать', 'Create')}`);
+            createInFolder.type = 'button';
+            createInFolder.addEventListener('click', () => openActionMenu(createInFolder, [
+              { label: label('Подпапку', 'Subfolder'), icon: 'folder', onSelect: () => { void createFolder(folder.id, getFolderGroupId(folder)); } },
+              { label: label('Импортировать сюда', 'Import here'), icon: 'import', onSelect: () => { void importFiles(folder.id, getFolderGroupId(folder)); } },
+            ]));
+            folderActions.append(createInFolder);
+            list.append(folderActions);
+            const childFolders = folders.filter(item => item.parentId === folder.id).sort((a, b) => a.order - b.order);
+            const directStations = stations.filter(item => item.folderId === folder.id).sort((a, b) => a.name.localeCompare(b.name));
+            if (!childFolders.length && !directStations.length) list.append(createEmpty(label('В этой папке пока нет станций', 'There are no stations in this folder yet'), true));
+            else list.append(createItemGrid(childFolders, directStations));
             return;
           }
-          const rootFolders = folders.filter(folder => !folder.parentId).sort((a, b) => a.order - b.order);
-          const rootStations = stations.filter(station => !station.folderId).sort((a, b) => a.name.localeCompare(b.name));
-          groups.slice().sort((a, b) => a.order - b.order).forEach(group => {
-            const groupFolders = rootFolders.filter(folder => folder.groupId === group.id);
-            const groupStations = rootStations.filter(station => station.groupId === group.id);
-            list.append(createGroupSection(group, groupFolders, groupStations));
+          const rootFolders = folders.filter(item => !item.parentId).sort((a, b) => a.order - b.order);
+          const rootStations = stations.filter(item => !item.folderId).sort((a, b) => a.name.localeCompare(b.name));
+          const orderedGroups = groups.slice().sort((a, b) => a.order - b.order);
+          orderedGroups.forEach((group, index) => {
+            const groupFolders = rootFolders.filter(item => item.groupId === group.id);
+            const groupStations = rootStations.filter(item => item.groupId === group.id);
+            list.append(createGroupSection(group, groupFolders, groupStations, index, orderedGroups.length));
           });
-          const ungroupedFolders = rootFolders.filter(folder => !folder.groupId);
-          const ungroupedStations = rootStations.filter(station => !station.groupId);
+          const ungroupedFolders = rootFolders.filter(item => !item.groupId);
+          const ungroupedStations = rootStations.filter(item => !item.groupId);
           if (ungroupedFolders.length || ungroupedStations.length || !groups.length) {
-            const section = makeElement('section', 'amp-radio-section');
-            if (groups.length) section.append(makeElement('h3', 'amp-radio-section-head', label('Без группы', 'No group')));
-            const grid = makeElement('div', 'amp-radio-grid');
-            ungroupedFolders.forEach(folder => grid.append(createFolderCard(folder)));
-            ungroupedStations.forEach(station => grid.append(createStationCard(station)));
-            if (!ungroupedFolders.length && !ungroupedStations.length) grid.append(createEmpty(label('Станций пока нет. Импортируйте M3U, M3U8 или PLS.', 'No stations yet. Import an M3U, M3U8 or PLS file.')));
-            section.append(grid);
-            list.append(section);
+            if (groups.length) list.append(makeElement('h3', 'text-xs font-bold uppercase tracking-wider text-md3-on-surface-variant/70', label('Общие станции и папки', 'General stations and folders')));
+            if (!ungroupedFolders.length && !ungroupedStations.length) list.append(createEmpty(label('Радиостанций пока нет', 'No stations yet'), true));
+            else list.append(createItemGrid(ungroupedFolders, ungroupedStations));
           }
-          if (groups.length && !rootFolders.length && !rootStations.length) list.append(createEmpty(label('Добавьте станции или создайте папку в группе.', 'Import stations or create a folder in a group.')));
         }
         const unsubscribe = pluginApi.player.subscribe(snapshot => {
           playback = snapshot;
           if (snapshot.pluginId === pluginApi.pluginId && snapshot.error) errorMessage = snapshot.error;
           render();
         });
-        dialogHost = makeElement('div');
-        root.append(dialogHost);
         render();
         return () => {
           disposed = true;
           unsubscribe();
+          closeActionMenu();
           pendingDialogFinish?.();
           dialogHost.replaceChildren();
           container.replaceChildren();
