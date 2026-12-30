@@ -449,6 +449,12 @@ export function activate(api) {
             groups,
           );
         };
+        const createStationArtwork = stationName => {
+          const safeName = String(stationName).replace(/[&<>"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[character]);
+          const displayName = safeName.length > 28 ? `${safeName.slice(0, 27)}…` : safeName;
+          const artwork = `<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512"><defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#393044"/><stop offset="1" stop-color="#17151d"/></linearGradient><radialGradient id="glow"><stop stop-color="#bd9bff" stop-opacity=".5"/><stop offset="1" stop-color="#bd9bff" stop-opacity="0"/></radialGradient></defs><rect width="512" height="512" rx="48" fill="url(#bg)"/><circle cx="256" cy="200" r="190" fill="url(#glow)"/><g fill="none" stroke="#d7c4ff" stroke-linecap="round" stroke-width="12"><circle cx="256" cy="188" r="22"/><path d="M190 122a94 94 0 0 0 0 132M322 122a94 94 0 0 1 0 132M145 77a158 158 0 0 0 0 222M367 77a158 158 0 0 1 0 222"/></g><text x="256" y="380" fill="#f4efff" font-family="Arial,sans-serif" font-size="27" font-weight="700" text-anchor="middle">${displayName}</text><text x="256" y="424" fill="#b9a9d5" font-family="Arial,sans-serif" font-size="16" letter-spacing="4" text-anchor="middle">INTERNET RADIO</text></svg>`;
+          return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(artwork)}`;
+        };
         const playStation = async station => {
           errorMessage = '';
           try {
@@ -459,9 +465,10 @@ export function activate(api) {
             } else {
               await pluginApi.player.playStream({
                 url: station.url,
-                title: station.name,
+                title: station.name.trim() || new URL(station.url).hostname,
                 artist: label('Интернет-радио', 'Internet radio'),
                 album: label('Радиостанции', 'Radio stations'),
+                artwork: createStationArtwork(station.name),
                 itemId: station.id,
               });
             }
@@ -670,7 +677,7 @@ export function activate(api) {
         };
         const createStationCard = station => {
           const active = playback.pluginId === pluginApi.pluginId && playback.itemId === station.id;
-          const card = makeElement('article', 'group grid-card-optimized relative flex flex-col p-3 rounded-3xl transition-all duration-150 cursor-pointer select-none border touch-none bg-md3-surface-container-low hover:bg-md3-surface-container border-md3-outline-variant/15 hover:border-md3-primary/40 shadow-sm hover:shadow-md');
+          const card = makeElement('article', 'group relative flex flex-col p-3 rounded-3xl transition-colors duration-150 cursor-pointer select-none border touch-none bg-md3-surface-container-low hover:bg-md3-surface-container border-md3-outline-variant/15 hover:border-md3-primary/40 shadow-sm hover:shadow-md');
           const art = makeElement('div', 'relative aspect-square w-full rounded-2xl overflow-hidden bg-md3-surface-container-highest mb-3 shadow-inner pointer-events-none transition-all duration-300 border border-md3-outline-variant/20');
           art.style.background = 'radial-gradient(circle at 50% 45%, rgb(var(--md-sys-color-primary-rgb) / .24), transparent 42%), linear-gradient(145deg, rgb(var(--md-sys-color-primary-rgb) / .13), rgb(var(--md-sys-color-surface-container-highest-rgb) / .95))';
           const mark = makeElement('div', 'pointer-events-none absolute inset-0 z-10 flex items-center justify-center transition-transform duration-300 group-hover:scale-105');
@@ -688,11 +695,12 @@ export function activate(api) {
             openStationMenu(station, menuButton);
           });
           actions.append(menuButton);
-          const play = makeElement('button', 'pointer-events-auto absolute bottom-2.5 right-2.5 z-20 flex h-11 w-11 items-center justify-center rounded-full bg-md3-primary text-md3-on-primary shadow-xl opacity-100 sm:opacity-0 group-hover:opacity-100 focus:opacity-100 hover:scale-110 active:scale-95 transition-all duration-200 cursor-pointer');
+          const play = makeElement('button', 'pointer-events-auto absolute bottom-2.5 right-2.5 w-11 h-11 rounded-full text-md3-on-primary flex items-center justify-center shadow-xl opacity-0 group-hover:opacity-100 hover:scale-110 active:scale-95 transition-all duration-200 z-20 cursor-pointer');
+          play.style.backgroundColor = 'rgb(var(--md-sys-color-primary-rgb))';
           play.type = 'button';
           play.title = active && playback.isPlaying ? label('Пауза', 'Pause') : label('Воспроизвести станцию', 'Play station');
           play.setAttribute('aria-label', `${play.title}: ${station.name}`);
-          appendIcon(play, active && playback.isPlaying ? 'pause' : 'play', 'h-5 w-5 fill-current');
+          appendIcon(play, active && playback.isPlaying ? 'pause' : 'play', 'ml-0.5 h-5 w-5 fill-current');
           play.addEventListener('click', event => { event.stopPropagation(); void playStation(station); });
           art.append(actions, play);
           const meta = makeElement('div', 'min-w-0 pointer-events-none');
@@ -708,7 +716,7 @@ export function activate(api) {
           return card;
         };
         const createFolderCard = folder => {
-          const card = makeElement('article', 'group grid-card-optimized relative flex flex-col p-3 rounded-3xl transition-all duration-150 cursor-pointer select-none border touch-none bg-md3-surface-container-low hover:bg-md3-surface-container border-md3-outline-variant/15 hover:border-md3-primary/40 shadow-sm hover:shadow-md');
+          const card = makeElement('article', 'group relative flex flex-col p-3 rounded-3xl transition-colors duration-150 cursor-pointer select-none border touch-none bg-md3-surface-container-low hover:bg-md3-surface-container border-md3-outline-variant/15 hover:border-md3-primary/40 shadow-sm hover:shadow-md');
           const art = makeElement('div', 'relative aspect-square w-full rounded-2xl overflow-hidden bg-md3-surface-container-highest mb-3 shadow-inner pointer-events-none transition-all duration-300 border border-md3-outline-variant/20');
           art.style.background = 'linear-gradient(145deg, rgb(var(--md-sys-color-primary-rgb) / .22), rgb(var(--md-sys-color-primary-rgb) / .08))';
           const mark = makeElement('div', 'pointer-events-none absolute inset-0 z-10 flex items-center justify-center transition-transform duration-300 group-hover:scale-105');

@@ -26,6 +26,8 @@ test('preserves imported playlist files and stores the radio tree in plugin data
   assert.match(source, /stations\/tree\.json/);
   assert.match(source, /stations\/imports\//);
   assert.match(source, /sourcePath/);
+  assert.match(source, /artwork:\s*createStationArtwork\(station\.name\)/);
+  assert.match(source, /title:\s*station\.name\.trim\(\)/);
 });
 
 test('exports a module view through the public plugin activation contract', () => {
