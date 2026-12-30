@@ -449,12 +449,6 @@ export function activate(api) {
             groups,
           );
         };
-        const createStationArtwork = stationName => {
-          const safeName = String(stationName).replace(/[&<>"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[character]);
-          const displayName = safeName.length > 28 ? `${safeName.slice(0, 27)}…` : safeName;
-          const artwork = `<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512"><defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#393044"/><stop offset="1" stop-color="#17151d"/></linearGradient><radialGradient id="glow"><stop stop-color="#bd9bff" stop-opacity=".5"/><stop offset="1" stop-color="#bd9bff" stop-opacity="0"/></radialGradient></defs><rect width="512" height="512" rx="48" fill="url(#bg)"/><circle cx="256" cy="200" r="190" fill="url(#glow)"/><g fill="none" stroke="#d7c4ff" stroke-linecap="round" stroke-width="12"><circle cx="256" cy="188" r="22"/><path d="M190 122a94 94 0 0 0 0 132M322 122a94 94 0 0 1 0 132M145 77a158 158 0 0 0 0 222M367 77a158 158 0 0 1 0 222"/></g><text x="256" y="380" fill="#f4efff" font-family="Arial,sans-serif" font-size="27" font-weight="700" text-anchor="middle">${displayName}</text><text x="256" y="424" fill="#b9a9d5" font-family="Arial,sans-serif" font-size="16" letter-spacing="4" text-anchor="middle">INTERNET RADIO</text></svg>`;
-          return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(artwork)}`;
-        };
         const playStation = async station => {
           errorMessage = '';
           try {
@@ -468,7 +462,6 @@ export function activate(api) {
                 title: station.name.trim() || new URL(station.url).hostname,
                 artist: label('Интернет-радио', 'Internet radio'),
                 album: label('Радиостанции', 'Radio stations'),
-                artwork: createStationArtwork(station.name),
                 itemId: station.id,
               });
             }

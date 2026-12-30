@@ -21,32 +21,61 @@ const PCM_QUEUE_CHUNKS: usize = 12;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
 
+type StreamMetadataCallback = Arc<dyn Fn(String) + Send + Sync>;
+
 struct IcyAudioReader {
     inner: Box<dyn Read + Send>,
     meta_interval: Option<usize>,
     audio_remaining: usize,
+    metadata_callback: Option<StreamMetadataCallback>,
+    last_stream_title: Option<String>,
 }
 
 impl IcyAudioReader {
-    fn new(inner: Box<dyn Read + Send>, meta_interval: Option<usize>) -> Self {
+    fn new(
+        inner: Box<dyn Read + Send>,
+        meta_interval: Option<usize>,
+        metadata_callback: Option<StreamMetadataCallback>,
+    ) -> Self {
         let audio_remaining = meta_interval.unwrap_or(usize::MAX);
-        Self { inner, meta_interval, audio_remaining }
+        Self { inner, meta_interval, audio_remaining, metadata_callback, last_stream_title: None }
     }
 
     fn discard_metadata(&mut self) -> io::Result<()> {
         let mut length = [0u8; 1];
         self.inner.read_exact(&mut length)?;
-        let bytes_to_discard = usize::from(length[0]) * 16;
-        let mut remaining = bytes_to_discard;
-        let mut scratch = [0u8; 1024];
-        while remaining > 0 {
-            let requested = remaining.min(scratch.len());
-            self.inner.read_exact(&mut scratch[..requested])?;
-            remaining -= requested;
+        let bytes_to_read = usize::from(length[0]) * 16;
+        let mut metadata = vec![0u8; bytes_to_read];
+        self.inner.read_exact(&mut metadata)?;
+        if let Some(title) = parse_icy_stream_title(&metadata) {
+            if self.last_stream_title.as_ref() != Some(&title) {
+                self.last_stream_title = Some(title.clone());
+                if let Some(callback) = &self.metadata_callback {
+                    callback(title);
+                }
+            }
         }
         self.audio_remaining = self.meta_interval.unwrap_or(usize::MAX);
         Ok(())
     }
+}
+
+fn parse_icy_stream_title(metadata: &[u8]) -> Option<String> {
+    let metadata = String::from_utf8_lossy(metadata);
+    let lowercase = metadata.to_ascii_lowercase();
+    let start = lowercase.find("streamtitle=")? + "streamtitle=".len();
+    let value = metadata[start..].trim_start();
+    let title = match value.chars().next()? {
+        '\'' | '"' => {
+            let quote = value.chars().next()?;
+            let body = &value[quote.len_utf8()..];
+            let end = body.find(quote).unwrap_or(body.len());
+            &body[..end]
+        }
+        _ => value.split(';').next().unwrap_or(value),
+    };
+    let title = title.trim_matches('\0').trim();
+    (!title.is_empty()).then(|| title.to_string())
 }
 
 impl Read for IcyAudioReader {
@@ -126,7 +155,19 @@ impl NetworkAudioSource {
         }
 
         let response_reader: Box<dyn Read + Send> = Box::new(response.into_reader());
-        let audio_reader: Box<dyn Read + Send> = Box::new(IcyAudioReader::new(response_reader, icy_meta_interval));
+        let metadata_app = app.clone();
+        let metadata_url = parsed.to_string();
+        let metadata_callback: StreamMetadataCallback = Arc::new(move |title| {
+            let _ = metadata_app.emit(
+                "audio://stream-metadata",
+                serde_json::json!({ "url": metadata_url.clone(), "title": title }),
+            );
+        });
+        let audio_reader: Box<dyn Read + Send> = Box::new(IcyAudioReader::new(
+            response_reader,
+            icy_meta_interval,
+            Some(metadata_callback),
+        ));
         let source = ReadOnlySource::new(SynchronizedReader(Mutex::new(audio_reader)));
         let stream = MediaSourceStream::new(
             Box::new(source),
@@ -347,7 +388,7 @@ pub fn validate_url(url: &str) -> Result<&str, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{validate_url, IcyAudioReader};
+    use super::{parse_icy_stream_title, validate_url, IcyAudioReader};
     use std::io::{Cursor, Read};
 
     #[test]
@@ -357,10 +398,20 @@ mod tests {
         bytes.extend_from_slice(b"StreamTitle='X';");
         bytes.extend_from_slice(b"efgh");
         let source: Box<dyn Read + Send> = Box::new(Cursor::new(bytes));
-        let mut reader = IcyAudioReader::new(source, Some(4));
+        let mut reader = IcyAudioReader::new(source, Some(4), None);
         let mut output = Vec::new();
         reader.read_to_end(&mut output).unwrap();
         assert_eq!(output, b"abcdefgh");
+    }
+
+    #[test]
+    fn parses_stream_title_from_icy_metadata_blocks() {
+        assert_eq!(
+            parse_icy_stream_title(b"StreamTitle='Example Artist - Example Song';StreamUrl='';"),
+            Some("Example Artist - Example Song".to_string())
+        );
+        assert_eq!(parse_icy_stream_title(b"StreamTitle='';"), None);
+        assert_eq!(parse_icy_stream_title(b"StreamUrl='';"), None);
     }
 
     #[test]

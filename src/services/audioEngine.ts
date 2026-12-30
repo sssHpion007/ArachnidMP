@@ -38,6 +38,7 @@ class AudioEngine {
   private onPlayCallback?: () => void;
   private onPauseCallback?: () => void;
   private onErrorCallback?: (err: any) => void;
+  private onStreamMetadataCallback?: (url: string, title: string) => void;
   private onLoopRepeatCallback?: () => void;
 
   // Configuration
@@ -104,6 +105,12 @@ class AudioEngine {
       this.onErrorCallback?.(new Error(event.payload));
     }).catch(() => {});
 
+    listen<{ url: string; title: string }>('audio://stream-metadata', event => {
+      if (typeof event.payload?.url === 'string' && typeof event.payload.title === 'string') {
+        this.onStreamMetadataCallback?.(event.payload.url, event.payload.title);
+      }
+    }).catch(() => {});
+
     listen('audio://loop-repeat', () => {
       if (this.repeatMode !== 'one') {
         this.isPlaying = false;
@@ -126,6 +133,7 @@ class AudioEngine {
     onPlay?: () => void;
     onPause?: () => void;
     onError?: (err: any) => void;
+    onStreamMetadata?: (url: string, title: string) => void;
     onLoopRepeat?: () => void;
   }) {
     this.onTimeUpdateCallback = callbacks.onTimeUpdate;
@@ -134,6 +142,7 @@ class AudioEngine {
     this.onPlayCallback = callbacks.onPlay;
     this.onPauseCallback = callbacks.onPause;
     this.onErrorCallback = callbacks.onError;
+    this.onStreamMetadataCallback = callbacks.onStreamMetadata;
     this.onLoopRepeatCallback = callbacks.onLoopRepeat;
   }
 

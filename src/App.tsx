@@ -27,6 +27,7 @@ import { TrackDetailsModal } from './components/TrackDetailsModal';
 import { LyricsModal } from './components/LyricsModal';
 import { MissingTracksModal } from './components/MissingTracksModal';
 import { audioEngine } from './services/audioEngine';
+import { lookupRadioStreamArtwork, parseRadioStreamTitle } from './services/radioStreamMetadata';
 import { hydrateTrackDetails, libraryRepository } from './services/libraryRepository';
 import type { LibraryCollectionGroup, LibraryCollectionKind } from './services/libraryCollectionIndex';
 import { discordRpc } from './services/discordRpc';
@@ -533,6 +534,8 @@ export const App: React.FC = () => {
   const previousTracksForDbRef = useRef<Track[]>([]);
   const libraryWriteQueueRef = useRef<Promise<void>>(Promise.resolve());
   const currentTrackRef = useRef<Track | null>(currentTrack);
+  const streamArtworkFallbackRef = useRef<{ trackId: string; artwork?: string } | null>(null);
+  const streamMetadataRevisionRef = useRef(0);
   const languageRef = useRef<AppLanguage>(language);
   const discordEnabledRef = useRef<boolean>(discordEnabled);
   const discordPluginEnabledRef = useRef<boolean>(discordPluginEnabled);
@@ -1984,6 +1987,29 @@ export const App: React.FC = () => {
       },
       onPause: () => {
         setIsPlaying(false);
+      },
+      onStreamMetadata: (streamUrl, streamTitle) => {
+        const playingTrack = currentTrackRef.current;
+        if (!playingTrack?.id.startsWith('host-plugin:') || playingTrack.src !== streamUrl) return;
+        const metadata = parseRadioStreamTitle(streamTitle);
+        if (!metadata.title) return;
+        const trackId = playingTrack.id;
+        const revision = ++streamMetadataRevisionRef.current;
+        const fallbackArtwork = streamArtworkFallbackRef.current?.trackId === trackId
+          ? streamArtworkFallbackRef.current.artwork
+          : playingTrack.coverArt;
+        setCurrentTrack(previous => previous?.id === trackId ? {
+          ...previous,
+          title: metadata.title,
+          artist: metadata.artist || previous.artist,
+          coverArt: fallbackArtwork,
+        } : previous);
+        void lookupRadioStreamArtwork(metadata.artist, metadata.title).then(artwork => {
+          if (!artwork || streamMetadataRevisionRef.current !== revision) return;
+          setCurrentTrack(previous => previous?.id === trackId
+            ? { ...previous, coverArt: artwork }
+            : previous);
+        });
       },
       onLoopRepeat: () => {
         const cur = currentTrackRef.current;
@@ -4029,6 +4055,8 @@ export const App: React.FC = () => {
       isFavorite: false,
       format: 'Internet stream',
     };
+    streamMetadataRevisionRef.current += 1;
+    streamArtworkFallbackRef.current = { trackId: streamTrack.id, artwork: request.artwork };
     setQueue([]);
     setQueueIndex(-1);
     setCurrentTrack(streamTrack);
