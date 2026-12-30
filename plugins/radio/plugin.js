@@ -229,11 +229,18 @@ export function activate(api) {
           if (cached) return Promise.resolve(cached);
           const existing = artworkRequests.get(streamUrl);
           if (existing) return existing;
-          const artworkRequest = typeof pluginApi.player.getStationArtwork === 'function'
-            ? pluginApi.player.getStationArtwork(streamUrl)
-            : fetch(endpoint, { cache: 'no-cache', headers: { Accept: 'application/json' } })
-              .then(response => response.ok ? response.json() : null)
-              .then(payload => payload?.now_playing?.song?.art ?? null);
+          const requestArtworkFromApi = () => fetch(endpoint, { cache: 'no-cache', headers: { Accept: 'application/json' } })
+            .then(response => response.ok ? response.json() : null)
+            .then(payload => payload?.now_playing?.song?.art ?? null);
+          const artworkRequest = (async () => {
+            if (typeof pluginApi.player.getStationArtwork === 'function') {
+              try {
+                const nativeArtwork = await pluginApi.player.getStationArtwork(streamUrl);
+                if (typeof nativeArtwork === 'string' && nativeArtwork.trim()) return nativeArtwork;
+              } catch { /* Fall back to the public API where browser CORS permits it. */ }
+            }
+            return requestArtworkFromApi();
+          })();
           const request = Promise.resolve(artworkRequest)
             .then(rawArtwork => {
               if (typeof rawArtwork !== 'string' || !rawArtwork.trim()) return null;
