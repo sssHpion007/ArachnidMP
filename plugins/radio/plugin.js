@@ -223,12 +223,18 @@ export function activate(api) {
           }
         };
         const fetchStationArtwork = streamUrl => {
-          if (!getStationNowPlayingUrl(streamUrl)) return Promise.resolve(null);
+          const endpoint = getStationNowPlayingUrl(streamUrl);
+          if (!endpoint) return Promise.resolve(null);
           const cached = artworkCache.get(streamUrl);
           if (cached) return Promise.resolve(cached);
           const existing = artworkRequests.get(streamUrl);
           if (existing) return existing;
-          const request = pluginApi.player.getStationArtwork(streamUrl)
+          const artworkRequest = typeof pluginApi.player.getStationArtwork === 'function'
+            ? pluginApi.player.getStationArtwork(streamUrl)
+            : fetch(endpoint, { cache: 'no-cache', headers: { Accept: 'application/json' } })
+              .then(response => response.ok ? response.json() : null)
+              .then(payload => payload?.now_playing?.song?.art ?? null);
+          const request = Promise.resolve(artworkRequest)
             .then(rawArtwork => {
               if (typeof rawArtwork !== 'string' || !rawArtwork.trim()) return null;
               try {

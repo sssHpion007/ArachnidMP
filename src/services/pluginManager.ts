@@ -74,7 +74,7 @@ export interface PluginModuleApi {
   readonly settings: Readonly<Record<string, unknown>>;
   readonly player: {
     playStream(request: PluginStreamRequest): Promise<void>;
-    getStationArtwork(streamUrl: string): Promise<string | null>;
+    getStationArtwork?(streamUrl: string): Promise<string | null>;
     pause(): Promise<void>;
     resume(): Promise<void>;
     stop(): void;
