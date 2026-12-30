@@ -148,7 +148,7 @@ fn validate_manifest(manifest: &PluginManifest, directory_id: &str) -> Result<()
     let allowed_permissions: &[&str] = if manifest.runtime == "worker" {
         &["playback.read"]
     } else {
-        &["player.stream", "player.control", "files.openTextFiles", "storage"]
+        &["playback.read", "player.stream", "player.control", "files.openTextFiles", "storage"]
     };
     if manifest.permissions.len() > 16
         || manifest.permissions.iter().any(|permission| !allowed_permissions.contains(&permission.as_str()))
@@ -382,7 +382,13 @@ mod tests {
         assert!(validate_manifest(&manifest, "sample-plugin").is_err());
         manifest.runtime = "module".to_string();
         manifest.api_version = MODULE_PLUGIN_API_VERSION;
-        manifest.permissions = vec!["player.stream".to_string()];
+        manifest.permissions = vec![
+            "playback.read".to_string(),
+            "player.stream".to_string(),
+            "player.control".to_string(),
+            "files.openTextFiles".to_string(),
+            "storage".to_string(),
+        ];
         assert!(validate_manifest(&manifest, "sample-plugin").is_ok());
     }
 
