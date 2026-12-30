@@ -223,36 +223,25 @@ export function activate(api) {
           }
         };
         const fetchStationArtwork = streamUrl => {
-          const endpoint = getStationNowPlayingUrl(streamUrl);
-          if (!endpoint) return Promise.resolve(null);
+          if (!getStationNowPlayingUrl(streamUrl)) return Promise.resolve(null);
           const cached = artworkCache.get(streamUrl);
           if (cached) return Promise.resolve(cached);
-          if (artworkCache.has(streamUrl)) return Promise.resolve(null);
           const existing = artworkRequests.get(streamUrl);
           if (existing) return existing;
-          const request = (async () => {
-            const controller = new AbortController();
-            const timeout = setTimeout(() => controller.abort(), 6500);
-            try {
-              const response = await fetch(endpoint, { signal: controller.signal, cache: 'no-cache', headers: { Accept: 'application/json' } });
-              if (!response.ok) return null;
-              const payload = await response.json();
-              const rawArtwork = payload?.now_playing?.song?.art;
-              if (typeof rawArtwork !== 'string' || !rawArtwork.trim()) {
-                artworkCache.set(streamUrl, null);
+          const request = pluginApi.player.getStationArtwork(streamUrl)
+            .then(rawArtwork => {
+              if (typeof rawArtwork !== 'string' || !rawArtwork.trim()) return null;
+              try {
+                const artwork = new URL(rawArtwork);
+                if (artwork.protocol !== 'https:' && artwork.protocol !== 'http:') return null;
+                artworkCache.set(streamUrl, artwork.href);
+                return artwork.href;
+              } catch {
                 return null;
               }
-              const artwork = new URL(rawArtwork, endpoint);
-              if (artwork.protocol !== 'http:' && artwork.protocol !== 'https:') return null;
-              artworkCache.set(streamUrl, artwork.href);
-              return artwork.href;
-            } catch {
-              return null;
-            } finally {
-              clearTimeout(timeout);
-              artworkRequests.delete(streamUrl);
-            }
-          })();
+            })
+            .catch(() => null)
+            .finally(() => artworkRequests.delete(streamUrl));
           artworkRequests.set(streamUrl, request);
           return request;
         };

@@ -2054,17 +2054,23 @@ export const App: React.FC = () => {
       if (cancelled || requestInFlight) return;
       requestInFlight = true;
       try {
-        const metadata = await fetchAzuraCastNowPlaying(streamUrl);
-        if (cancelled || !metadata) return;
-        const signature = JSON.stringify(metadata);
+        const metadata = isTauri()
+          ? null
+          : await fetchAzuraCastNowPlaying(streamUrl);
+        const nativeArtwork = isTauri()
+          ? await invoke<string | null>('fetch_radio_station_artwork', { streamUrl }).catch(() => null)
+          : null;
+        const artworkUrl = nativeArtwork || metadata?.artworkUrl;
+        if (cancelled || (!metadata && !artworkUrl)) return;
+        const signature = JSON.stringify({ metadata, artworkUrl });
         if (signature === lastSignature) return;
         lastSignature = signature;
         setCurrentTrack(previous => previous?.id === trackId && previous.src === streamUrl ? {
           ...previous,
-          title: metadata.title,
-          artist: metadata.artist || previous.artist,
-          album: metadata.album || previous.album,
-          coverArt: metadata.artworkUrl,
+          title: metadata?.title || previous.title,
+          artist: metadata?.artist || previous.artist,
+          album: metadata?.album || previous.album,
+          coverArt: artworkUrl || previous.coverArt,
         } : previous);
       } finally {
         requestInFlight = false;
@@ -4125,6 +4131,13 @@ export const App: React.FC = () => {
     pause: pluginId => handlePluginPause(pluginId),
     resume: pluginId => handlePluginResume(pluginId),
     stop: pluginId => handlePluginStop(pluginId),
+    getStationArtwork: async streamUrl => {
+      if (isTauri()) {
+        try { return await invoke<string | null>('fetch_radio_station_artwork', { streamUrl }); }
+        catch (error) { console.warn('Failed to load radio station artwork:', error); return null; }
+      }
+      return (await fetchAzuraCastNowPlaying(streamUrl))?.artworkUrl ?? null;
+    },
     getPlayback: () => externalPluginRuntime.getPlaybackSnapshot(),
     subscribePlayback: listener => externalPluginRuntime.subscribePlayback(listener),
     openTextFiles: openPluginTextFiles,

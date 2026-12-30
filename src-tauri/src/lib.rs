@@ -1059,6 +1059,98 @@ fn read_plugin_data_file(plugin_id: String, relative_path: String) -> Result<Opt
     plugins::read_plugin_data_file(&plugin_id, &relative_path)
 }
 
+fn azuracast_nowplaying_endpoint(stream_url: &str) -> Option<String> {
+    let (scheme, rest) = stream_url.split_once("://")?;
+    let scheme = scheme.to_ascii_lowercase();
+    if scheme != "http" && scheme != "https" || stream_url.len() > 2048 {
+        return None;
+    }
+    let (authority, path) = rest.split_once('/')?;
+    if authority.is_empty() || authority.contains('@') || authority.starts_with('[') {
+        return None;
+    }
+    let host = authority.split(':').next()?.to_ascii_lowercase();
+    if host.is_empty() || host == "localhost" || host.ends_with(".localhost") || host.ends_with(".local") {
+        return None;
+    }
+    if let Ok(address) = host.parse::<std::net::IpAddr>() {
+        let is_private = match address {
+            std::net::IpAddr::V4(ip) => ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_unspecified(),
+            std::net::IpAddr::V6(ip) => {
+                let octets = ip.octets();
+                ip.is_loopback() || ip.is_unspecified() || octets[0] & 0xfe == 0xfc
+                    || (octets[0] == 0xfe && octets[1] & 0xc0 == 0x80)
+            },
+        };
+        if is_private { return None; }
+    }
+    let path = path.split(|character| character == '?' || character == '#').next()?;
+    let segments: Vec<&str> = path.split('/').filter(|segment| !segment.is_empty()).collect();
+    let listen_index = segments.iter().position(|segment| segment.eq_ignore_ascii_case("listen"))?;
+    let station = *segments.get(listen_index + 1)?;
+    if station.is_empty() || station.len() > 100
+        || !station.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+    {
+        return None;
+    }
+    Some(format!("{scheme}://{authority}/api/nowplaying/{station}"))
+}
+
+#[cfg(test)]
+mod radio_artwork_tests {
+    use super::azuracast_nowplaying_endpoint;
+
+    #[test]
+    fn derives_public_now_playing_endpoint_from_station_stream() {
+        assert_eq!(
+            azuracast_nowplaying_endpoint("https://ac.anonops.com/listen/anonmetal/radio.mp3"),
+            Some("https://ac.anonops.com/api/nowplaying/anonmetal".to_string()),
+        );
+    }
+
+    #[test]
+    fn rejects_non_azuracast_and_local_stream_urls() {
+        assert_eq!(azuracast_nowplaying_endpoint("https://radio.example/live.mp3"), None);
+        assert_eq!(azuracast_nowplaying_endpoint("http://127.0.0.1/listen/test/radio.mp3"), None);
+    }
+}
+
+fn fetch_radio_station_artwork_blocking(stream_url: &str) -> Result<Option<String>, String> {
+    use std::io::Read;
+    use std::time::Duration;
+
+    let Some(endpoint) = azuracast_nowplaying_endpoint(stream_url) else { return Ok(None); };
+    let agent = ureq::AgentBuilder::new()
+        .redirects(0)
+        .timeout_connect(Duration::from_secs(4))
+        .timeout_read(Duration::from_secs(6))
+        .build();
+    let response = match agent.get(&endpoint).set("Accept", "application/json").set("User-Agent", "ArachnidMP/0.5 radio artwork").call() {
+        Ok(response) => response,
+        Err(_) => return Ok(None),
+    };
+    let mut body = String::new();
+    response.into_reader().take(1_000_000).read_to_string(&mut body)
+        .map_err(|error| format!("Unable to read station now-playing data: {error}"))?;
+    let payload: serde_json::Value = serde_json::from_str(&body)
+        .map_err(|error| format!("Invalid station now-playing data: {error}"))?;
+    let Some(artwork) = payload.pointer("/now_playing/song/art").and_then(serde_json::Value::as_str) else {
+        return Ok(None);
+    };
+    let artwork = artwork.trim();
+    if artwork.len() > 8192 || !(artwork.starts_with("https://") || artwork.starts_with("http://")) {
+        return Ok(None);
+    }
+    Ok(Some(artwork.to_string()))
+}
+
+#[tauri::command]
+async fn fetch_radio_station_artwork(stream_url: String) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || fetch_radio_station_artwork_blocking(&stream_url))
+        .await
+        .map_err(|error| format!("Station artwork request failed: {error}"))?
+}
+
 #[tauri::command]
 fn write_plugin_data_file(plugin_id: String, relative_path: String, content: String) -> Result<(), String> {
     plugins::write_plugin_data_file(&plugin_id, &relative_path, &content)
@@ -3308,6 +3400,7 @@ pub fn run() {
             save_plugin_preferences,
             open_plugins_folder,
             read_plugin_data_file,
+            fetch_radio_station_artwork,
             write_plugin_data_file,
             read_audio_files,
             scan_library_to_database,

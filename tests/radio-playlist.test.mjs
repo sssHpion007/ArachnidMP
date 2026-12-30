@@ -33,6 +33,7 @@ test('radio station cards preload AzuraCast artwork only when visible and ignore
   const source = await readFile(new URL('../plugins/radio/plugin.js', import.meta.url), 'utf8');
   assert.match(source, /new IntersectionObserver/);
   assert.match(source, /api\/nowplaying/);
+  assert.match(source, /player\.getStationArtwork\(streamUrl\)/);
   assert.match(source, /artworkObserver\.observe\(card\)/);
   assert.match(source, /if \(shouldRender\) render\(\)/);
   assert.doesNotMatch(source, /snapshot\.currentTime.*render\(\)/s);

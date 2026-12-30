@@ -74,6 +74,7 @@ export interface PluginModuleApi {
   readonly settings: Readonly<Record<string, unknown>>;
   readonly player: {
     playStream(request: PluginStreamRequest): Promise<void>;
+    getStationArtwork(streamUrl: string): Promise<string | null>;
     pause(): Promise<void>;
     resume(): Promise<void>;
     stop(): void;
@@ -116,6 +117,7 @@ export interface RegisteredPluginModuleView extends Omit<PluginModuleViewDefinit
 export interface PluginModuleHostServices {
   language: 'en' | 'ru';
   playStream(pluginId: string, request: PluginStreamRequest): Promise<void>;
+  getStationArtwork(streamUrl: string): Promise<string | null>;
   pause(pluginId: string): Promise<void>;
   resume(pluginId: string): Promise<void>;
   stop(pluginId: string): void;
@@ -439,6 +441,14 @@ class ExternalPluginRuntime {
               throw new Error('Stream artwork must be a string no longer than 8192 characters.');
             }
             return services.playStream(manifest.id, { ...request, url: url.href, title: request.title.trim() });
+          },
+          getStationArtwork: streamUrl => {
+            requirePermission('player.stream');
+            if (typeof streamUrl !== 'string' || streamUrl.length > 2048) return Promise.resolve(null);
+            let url: URL;
+            try { url = new URL(streamUrl); } catch { return Promise.resolve(null); }
+            if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return Promise.resolve(null);
+            return services.getStationArtwork(url.href);
           },
           pause: () => { requirePermission('player.control'); return services.pause(manifest.id); },
           resume: () => { requirePermission('player.control'); return services.resume(manifest.id); },
