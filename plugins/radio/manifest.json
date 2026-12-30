@@ -1,7 +1,7 @@
 {
   "id": "radio",
   "name": "Internet Radio",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Import and play internet radio stations from M3U, M3U8 and PLS playlists.",
   "apiVersion": 2,
   "runtime": "module",
@@ -11,6 +11,7 @@
     "player.stream",
     "player.control",
     "files.openTextFiles",
+    "files.pluginData",
     "storage"
   ],
   "settings": []

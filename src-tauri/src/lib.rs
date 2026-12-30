@@ -1055,6 +1055,16 @@ fn open_plugins_folder() -> Result<(), String> {
 }
 
 #[tauri::command]
+fn read_plugin_data_file(plugin_id: String, relative_path: String) -> Result<Option<String>, String> {
+    plugins::read_plugin_data_file(&plugin_id, &relative_path)
+}
+
+#[tauri::command]
+fn write_plugin_data_file(plugin_id: String, relative_path: String, content: String) -> Result<(), String> {
+    plugins::write_plugin_data_file(&plugin_id, &relative_path, &content)
+}
+
+#[tauri::command]
 fn open_file_dialog() -> Result<Vec<String>, String> {
     let files = rfd::FileDialog::new()
         .add_filter("Audio Files (*.mp3;*.flac;*.wav;*.ogg;*.m4a;*.opus;*.aac;*.wma)", &["mp3", "flac", "wav", "ogg", "m4a", "opus", "aac", "wma"])
@@ -3297,6 +3307,8 @@ pub fn run() {
             load_plugin_preferences,
             save_plugin_preferences,
             open_plugins_folder,
+            read_plugin_data_file,
+            write_plugin_data_file,
             read_audio_files,
             scan_library_to_database,
             read_audio_binary,

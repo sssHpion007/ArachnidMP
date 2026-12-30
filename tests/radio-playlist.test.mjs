@@ -20,6 +20,14 @@ test('radio ships as an installable API v2 module package', () => {
   assert.ok(manifest.permissions.includes('player.stream'));
 });
 
+test('preserves imported playlist files and stores the radio tree in plugin data files', async () => {
+  assert.ok(manifest.permissions.includes('files.pluginData'));
+  const source = await readFile(new URL('../plugins/radio/plugin.js', import.meta.url), 'utf8');
+  assert.match(source, /stations\/tree\.json/);
+  assert.match(source, /stations\/imports\//);
+  assert.match(source, /sourcePath/);
+});
+
 test('exports a module view through the public plugin activation contract', () => {
   const definition = activate({ language: 'ru' });
   assert.equal(definition.views.length, 1);

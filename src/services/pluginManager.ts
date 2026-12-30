@@ -82,6 +82,8 @@ export interface PluginModuleApi {
   };
   readonly files: {
     openTextFiles(options: { extensions: string[]; multiple?: boolean; maxFiles?: number; maxBytesPerFile?: number }): Promise<PluginTextFile[]>;
+    readDataFile(relativePath: string): Promise<string | null>;
+    writeDataFile(relativePath: string, content: string): Promise<void>;
   };
   readonly storage: {
     get<T>(key: string, fallback: T): T;
@@ -120,6 +122,8 @@ export interface PluginModuleHostServices {
   getPlayback(): PluginPlaybackSnapshot;
   subscribePlayback(listener: (snapshot: PluginPlaybackSnapshot) => void): () => void;
   openTextFiles(options: { extensions: string[]; multiple?: boolean; maxFiles?: number; maxBytesPerFile?: number }): Promise<PluginTextFile[]>;
+  readPluginDataFile(pluginId: string, relativePath: string): Promise<string | null>;
+  writePluginDataFile(pluginId: string, relativePath: string, content: string): Promise<void>;
   getStorageValue<T>(pluginId: string, key: string, fallback: T): T;
   setStorageValue<T>(pluginId: string, key: string, value: T): void;
 }
@@ -400,6 +404,12 @@ class ExternalPluginRuntime {
           throw new Error('Plugin storage keys must be 1–64 ASCII letters, digits, hyphens or underscores.');
         }
       };
+      const validatePluginDataPath = (relativePath: string) => {
+        if (typeof relativePath !== 'string' || relativePath.length > 240 || relativePath.includes('\\')
+          || relativePath.startsWith('/') || relativePath.split('/').some(part => !part || part === '.' || part === '..' || part.length > 120 || /[\u0000-\u001f:]/.test(part))) {
+          throw new Error('Plugin data paths must be safe relative paths under 240 characters.');
+        }
+      };
       let currentSettings: Readonly<Record<string, unknown>> = Object.freeze({ ...settings });
       const runtime = this;
       const apiValue: Record<string, unknown> = {
@@ -446,6 +456,19 @@ class ExternalPluginRuntime {
           openTextFiles: options => {
             requirePermission('files.openTextFiles');
             return services.openTextFiles(options);
+          },
+          readDataFile: relativePath => {
+            requirePermission('files.pluginData');
+            validatePluginDataPath(relativePath);
+            return services.readPluginDataFile(manifest.id, relativePath);
+          },
+          writeDataFile: (relativePath, content) => {
+            requirePermission('files.pluginData');
+            validatePluginDataPath(relativePath);
+            if (typeof content !== 'string' || new TextEncoder().encode(content).byteLength > 2_000_000) {
+              throw new Error('Plugin data files must contain text no larger than 2 MB.');
+            }
+            return services.writePluginDataFile(manifest.id, relativePath, content);
           },
         }),
         storage: Object.freeze({

@@ -37,7 +37,7 @@ A module manifest declares `"runtime": "module"` and `"apiVersion": 2`:
 }
 ```
 
-The directory name must exactly match `id`. IDs may contain ASCII letters, digits, `-`, and `_`. The entry must be a `.js` file directly inside the plugin directory. Supported module permissions are `playback.read`, `player.stream`, `player.control`, `files.openTextFiles`, and `storage`.
+The directory name must exactly match `id`. IDs may contain ASCII letters, digits, `-`, and `_`. The entry must be a `.js` file directly inside the plugin directory. Supported module permissions are `playback.read`, `player.stream`, `player.control`, `files.openTextFiles`, `files.pluginData`, and `storage`. Plugin data files are scoped to `plugin-data/<plugin-id>/` and accept safe relative paths.
 
 The entry exports `activate(api)`. It returns one or more view contributions. The host adds a navigation tab for each view and calls `mount` when the view is opened. `mount` receives a DOM element in the main application window and returns an optional cleanup function. Supported navigation icon names are `radio`, `music`, and `list`.
 
@@ -89,6 +89,6 @@ The Worker entry calls `registerPlugin({ onEnable, onPlaybackChanged, onSettings
 
 ## Radio example
 
-Internet radio is an installable module plugin in `plugins/radio/`, not code registered inside `App.tsx`. It imports local M3U/M3U8/PLS station lists and calls the generic `player.playStream` capability. Radio stations can be organized into station cards, nested folders and collapsible groups; the plugin stores those collections in its own plugin storage. Native playback accepts direct HTTP/HTTPS audio stream URLs; HLS and remote playlist URLs are not supported.
+Internet radio is an installable module plugin in `plugins/radio/`, not code registered inside `App.tsx`. It imports local M3U/M3U8/PLS station lists and calls the generic `player.playStream` capability. Radio stations can be organized into station cards, nested folders and collapsible groups. On desktop, the plugin stores its tree at `plugin-data/radio/stations/tree.json` and retains imported source playlists under `plugin-data/radio/stations/imports/`; browser builds use plugin-scoped local storage. Native playback accepts direct HTTP/HTTPS audio stream URLs; HLS and remote playlist URLs are not supported.
 
 The Discord RPC integration remains a separate existing built-in native integration; it is not an external plugin and its existing preferences and controls are unchanged.

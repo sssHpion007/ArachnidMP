@@ -11,6 +11,7 @@ const MODULE_PLUGIN_API_VERSION: u32 = 2;
 const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 const MAX_PLUGIN_SOURCE_BYTES: u64 = 512 * 1024;
 const MAX_PREFERENCES_BYTES: usize = 1024 * 1024;
+const MAX_PLUGIN_DATA_FILE_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -106,6 +107,98 @@ fn is_safe_id(value: &str) -> bool {
         && value.chars().next().is_some_and(|character| character.is_ascii_alphanumeric())
 }
 
+fn is_safe_plugin_data_path(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 240
+        && !value.contains('\\')
+        && !value.starts_with('/')
+        && value
+            .split('/')
+            .all(|part| !part.is_empty() && part != "." && part != "..")
+        && Path::new(value).components().all(|component| {
+            matches!(component, Component::Normal(part)
+                if !part.is_empty()
+                    && part.to_string_lossy().len() <= 120
+                    && !part.to_string_lossy().contains(':')
+                    && !part.to_string_lossy().chars().any(char::is_control))
+        })
+}
+
+fn plugin_data_path(
+    plugin_id: &str,
+    relative_path: &str,
+    create_parent: bool,
+) -> Result<(PathBuf, PathBuf), String> {
+    if !is_safe_id(plugin_id) || !is_safe_plugin_data_path(relative_path) {
+        return Err("Invalid plugin data path".to_string());
+    }
+    let root = crate::storage::get_portable_base_dir()
+        .join("plugin-data")
+        .join(plugin_id);
+    fs::create_dir_all(&root).map_err(|error| format!("Create plugin data folder: {error}"))?;
+    let canonical_root = root
+        .canonicalize()
+        .map_err(|error| format!("Resolve plugin data folder: {error}"))?;
+    let path = root.join(relative_path);
+    let parent = path
+        .parent()
+        .ok_or_else(|| "Invalid plugin data path".to_string())?;
+    if create_parent {
+        fs::create_dir_all(parent)
+            .map_err(|error| format!("Create plugin data subfolder: {error}"))?;
+    }
+    if !parent.exists() {
+        return Ok((canonical_root, path));
+    }
+    let canonical_parent = parent
+        .canonicalize()
+        .map_err(|error| format!("Resolve plugin data subfolder: {error}"))?;
+    if !canonical_parent.starts_with(&canonical_root) {
+        return Err("Plugin data path escapes its data folder".to_string());
+    }
+    if let Ok(metadata) = fs::symlink_metadata(&path) {
+        if metadata.file_type().is_symlink() {
+            return Err("Plugin data files cannot be symbolic links".to_string());
+        }
+        if !metadata.is_file() {
+            return Err("Plugin data path must identify a regular file".to_string());
+        }
+        let canonical_path = path
+            .canonicalize()
+            .map_err(|error| format!("Resolve plugin data file: {error}"))?;
+        if !canonical_path.starts_with(&canonical_root) {
+            return Err("Plugin data file escapes its data folder".to_string());
+        }
+    }
+    Ok((canonical_root, path))
+}
+
+pub fn read_plugin_data_file(
+    plugin_id: &str,
+    relative_path: &str,
+) -> Result<Option<String>, String> {
+    let (_, path) = plugin_data_path(plugin_id, relative_path, false)?;
+    if !path.exists() {
+        return Ok(None);
+    }
+    let bytes = read_bounded_file(&path, MAX_PLUGIN_DATA_FILE_BYTES as u64, "plugin data file")?;
+    String::from_utf8(bytes)
+        .map(Some)
+        .map_err(|error| format!("Plugin data file is not UTF-8: {error}"))
+}
+
+pub fn write_plugin_data_file(
+    plugin_id: &str,
+    relative_path: &str,
+    content: &str,
+) -> Result<(), String> {
+    if content.len() > MAX_PLUGIN_DATA_FILE_BYTES {
+        return Err("Plugin data file is larger than 2 MB".to_string());
+    }
+    let (_, path) = plugin_data_path(plugin_id, relative_path, true)?;
+    fs::write(path, content).map_err(|error| format!("Write plugin data file: {error}"))
+}
+
 fn is_safe_entry(value: &str) -> bool {
     let path = Path::new(value);
     path.components().count() == 1
@@ -148,7 +241,14 @@ fn validate_manifest(manifest: &PluginManifest, directory_id: &str) -> Result<()
     let allowed_permissions: &[&str] = if manifest.runtime == "worker" {
         &["playback.read"]
     } else {
-        &["playback.read", "player.stream", "player.control", "files.openTextFiles", "storage"]
+        &[
+            "playback.read",
+            "player.stream",
+            "player.control",
+            "files.openTextFiles",
+            "files.pluginData",
+            "storage",
+        ]
     };
     if manifest.permissions.len() > 16
         || manifest.permissions.iter().any(|permission| !allowed_permissions.contains(&permission.as_str()))
@@ -359,6 +459,26 @@ mod tests {
     }
 
     #[test]
+    fn plugin_data_paths_are_relative_and_confined() {
+        assert!(is_safe_plugin_data_path("stations/tree.json"));
+        assert!(is_safe_plugin_data_path("stations/imports/favorites.pls"));
+        for path in [
+            "",
+            "/outside.json",
+            "../outside.json",
+            "stations/../outside.json",
+            "stations//tree.json",
+            "stations/",
+            "stations\\tree.json",
+        ] {
+            assert!(
+                !is_safe_plugin_data_path(path),
+                "accepted unsafe plugin data path: {path}"
+            );
+        }
+    }
+
+    #[test]
     fn accepts_a_valid_plugin_manifest() {
         assert!(validate_manifest(&valid_manifest(), "sample-plugin").is_ok());
     }
@@ -387,6 +507,7 @@ mod tests {
             "player.stream".to_string(),
             "player.control".to_string(),
             "files.openTextFiles".to_string(),
+            "files.pluginData".to_string(),
             "storage".to_string(),
         ];
         assert!(validate_manifest(&manifest, "sample-plugin").is_ok());

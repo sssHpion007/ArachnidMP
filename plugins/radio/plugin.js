@@ -98,6 +98,7 @@ export const normalizeRadioStations = value => {
       name: cleanName.slice(0, 160),
       url,
       sourceFile: typeof candidate.sourceFile === 'string' ? candidate.sourceFile.slice(0, 260) : '',
+      sourcePath: typeof candidate.sourcePath === 'string' ? candidate.sourcePath.slice(0, 240) : '',
       addedAt: Number.isFinite(candidate.addedAt) ? Number(candidate.addedAt) : 0,
       folderId: typeof candidate.folderId === 'string' ? candidate.folderId : null,
       groupId: typeof candidate.groupId === 'string' ? candidate.groupId : null,
@@ -198,6 +199,9 @@ export function activate(api) {
         let actionMenuViewportHandler = null;
         let pendingDialogFinish = null;
         let disposed = false;
+        let treeReady = false;
+        let dataRevision = 0;
+        let fileWriteQueue = Promise.resolve();
 
         const isRussian = pluginApi.language === 'ru';
         const label = (ru, en) => isRussian ? ru : en;
@@ -266,14 +270,48 @@ export function activate(api) {
         };
         const getFolderLabel = folder => getFolderPath(folder).map(item => item.name).join(' / ');
         const persist = () => {
-          pluginApi.storage.set('stations', stations);
-          pluginApi.storage.set('folders', folders);
-          pluginApi.storage.set('groups', groups);
+          try {
+            pluginApi.storage.set('stations', stations);
+            pluginApi.storage.set('folders', folders);
+            pluginApi.storage.set('groups', groups);
+          } catch (error) {
+            if (!treeReady) errorMessage = error instanceof Error ? error.message : String(error);
+          }
+          if (!treeReady) return;
+          const snapshot = JSON.stringify({ version: 1, stations, folders, groups }, null, 2);
+          fileWriteQueue = fileWriteQueue.catch(() => {}).then(() => pluginApi.files.writeDataFile('stations/tree.json', snapshot)).catch(error => {
+            if (disposed) return;
+            errorMessage = error instanceof Error ? error.message : String(error);
+            render();
+          });
         };
         const setData = (nextStations = stations, nextFolders = folders, nextGroups = groups) => {
           stations = nextStations;
           folders = nextFolders;
           groups = nextGroups;
+          dataRevision += 1;
+          persist();
+          render();
+        };
+        const loadTreeFile = async () => {
+          const revisionAtStart = dataRevision;
+          try {
+            const content = await pluginApi.files.readDataFile('stations/tree.json');
+            if (disposed) return;
+            if (revisionAtStart === dataRevision && content) {
+              const saved = JSON.parse(content);
+              if (!saved || typeof saved !== 'object' || !Array.isArray(saved.stations) || !Array.isArray(saved.folders) || !Array.isArray(saved.groups)) {
+                throw new Error(label('Файл дерева радиостанций повреждён.', 'The radio station tree file is invalid.'));
+              }
+              stations = normalizeRadioStations(saved.stations);
+              folders = normalizeRadioFolders(saved.folders);
+              groups = normalizeRadioGroups(saved.groups);
+            }
+          } catch (error) {
+            if (!disposed) errorMessage = error instanceof Error ? error.message : String(error);
+          }
+          if (disposed) return;
+          treeReady = true;
           persist();
           render();
         };
@@ -443,12 +481,27 @@ export function activate(api) {
             const files = await pluginApi.files.openTextFiles({ extensions: ['m3u', 'm3u8', 'pls'], multiple: true, maxFiles: 10, maxBytesPerFile: 2_000_000 });
             if (!files.length) return;
             if (files.length > 10) throw new Error(label('За один раз можно импортировать не более 10 файлов.', 'You can import up to 10 files at a time.'));
-            const originalCount = stations.length;
             let next = stations;
-            for (const file of files) next = createRadioStations(parseRadioPlaylist(file.text, file.name), file.name, next);
-            const additions = next.slice(originalCount).map(station => ({ ...station, folderId: targetFolderId, groupId: targetGroupId }));
-            if (!additions.length) throw new Error(label('В файлах не найдены новые прямые HTTP/HTTPS-ссылки на потоки.', 'No new direct HTTP/HTTPS stream links were found.'));
-            setData([...stations, ...additions]);
+            const sourceFiles = [];
+            for (const file of files) {
+              const sourceName = String(file.name || 'radio-playlist.m3u').split(/[\\/]/).pop() || 'radio-playlist.m3u';
+              const beforeCount = next.length;
+              const candidate = createRadioStations(parseRadioPlaylist(file.text, sourceName), sourceName, next);
+              const newStations = candidate.slice(beforeCount);
+              if (!newStations.length) continue;
+              const safeName = sourceName.replace(/[^a-zA-Z0-9._-]/g, '_').slice(-60) || 'radio-playlist.m3u';
+              const sourcePath = `stations/imports/${makeRadioId('source')}-${safeName}`;
+              sourceFiles.push({ path: sourcePath, content: file.text });
+              next = [...candidate.slice(0, beforeCount), ...newStations.map(station => ({
+                ...station,
+                folderId: targetFolderId,
+                groupId: targetGroupId,
+                sourcePath,
+              }))];
+            }
+            if (next.length === stations.length) throw new Error(label('В файлах не найдены новые прямые HTTP/HTTPS-ссылки на потоки.', 'No new direct HTTP/HTTPS stream links were found.'));
+            for (const source of sourceFiles) await pluginApi.files.writeDataFile(source.path, source.content);
+            setData(next);
           } catch (error) {
             errorMessage = error instanceof Error ? error.message : String(error);
           } finally {
@@ -833,6 +886,7 @@ export function activate(api) {
           render();
         });
         render();
+        void loadTreeFile();
         return () => {
           disposed = true;
           unsubscribe();

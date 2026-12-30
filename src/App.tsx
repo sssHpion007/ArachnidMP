@@ -4076,6 +4076,17 @@ export const App: React.FC = () => {
     getPlayback: () => externalPluginRuntime.getPlaybackSnapshot(),
     subscribePlayback: listener => externalPluginRuntime.subscribePlayback(listener),
     openTextFiles: openPluginTextFiles,
+    readPluginDataFile: async (pluginId, relativePath) => {
+      if (isTauri()) return invoke<string | null>('read_plugin_data_file', { pluginId, relativePath });
+      return localStorage.getItem(`arachnid_plugin_data:${pluginId}:${relativePath}`);
+    },
+    writePluginDataFile: async (pluginId, relativePath, content) => {
+      if (isTauri()) {
+        await invoke('write_plugin_data_file', { pluginId, relativePath, content });
+        return;
+      }
+      localStorage.setItem(`arachnid_plugin_data:${pluginId}:${relativePath}`, content);
+    },
     getStorageValue: (pluginId, key, fallback) => {
       const value = pluginDataRef.current[pluginId]?.[key];
       return value === undefined ? fallback : value as typeof fallback;

@@ -18,6 +18,7 @@ Module manifests set `runtime` to `module` and `apiVersion` to `2`. The folder n
 - `player.stream` — start a stream through the shared native player;
 - `player.control` — pause, resume or stop the current plugin-owned stream;
 - `files.openTextFiles` — ask the user to select text files;
+- `files.pluginData` — read and write UTF-8 text files in the plugin's own data directory, using safe relative paths and a 2 MiB per-file limit. Native files live under `plugin-data/<plugin-id>/`; browser builds use namespaced local storage;
 - `storage` — read and write small namespaced plugin data.
 
 Player stop requests are scoped to the requesting plugin so one plugin cannot stop a different plugin's stream through the host API.
