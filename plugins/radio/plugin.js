@@ -247,6 +247,10 @@ export function activate(api) {
           const request = Promise.resolve(artworkRequest)
             .then(rawArtwork => {
               if (typeof rawArtwork !== 'string' || !rawArtwork.trim()) return null;
+              if (rawArtwork.length <= 12_000_000 && /^data:image\/(?:jpeg|png|webp|gif);base64,[a-z0-9+/]+=*$/i.test(rawArtwork)) {
+                artworkCache.set(streamUrl, rawArtwork);
+                return rawArtwork;
+              }
               try {
                 const artwork = new URL(rawArtwork);
                 if (artwork.protocol !== 'https:' && artwork.protocol !== 'http:') return null;

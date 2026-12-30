@@ -1156,10 +1156,46 @@ fn fetch_radio_station_artwork_blocking(stream_url: &str) -> Result<Option<Strin
     };
     let artwork = artwork.trim();
     if artwork.len() > 8192 || !(artwork.starts_with("https://") || artwork.starts_with("http://")) {
+        logger::log("WARN", "RADIO_ARTWORK", &format!("Station returned an invalid artwork URL from {endpoint}."));
         return Ok(None);
     }
-    logger::log("INFO", "RADIO_ARTWORK", &format!("Loaded station-provided artwork from {endpoint}."));
-    Ok(Some(artwork.to_string()))
+    let endpoint_origin = endpoint.split_once("://").and_then(|(scheme, rest)| {
+        rest.split('/').next().map(|authority| format!("{scheme}://{authority}"))
+    });
+    let artwork_origin = artwork.split_once("://").and_then(|(scheme, rest)| {
+        rest.split('/').next().map(|authority| format!("{scheme}://{authority}"))
+    });
+    if endpoint_origin.as_deref() != artwork_origin.as_deref() {
+        logger::log("WARN", "RADIO_ARTWORK", &format!("Rejected artwork URL from a different host than {endpoint}."));
+        return Ok(None);
+    }
+    let image_response = match agent.get(artwork).set("Accept", "image/avif,image/webp,image/*,*/*;q=0.8").call() {
+        Ok(response) => response,
+        Err(error) => {
+            logger::log("WARN", "RADIO_ARTWORK", &format!("Station artwork image request failed for {artwork}: {error}"));
+            return Ok(None);
+        }
+    };
+    if !(200..300).contains(&image_response.status()) {
+        logger::log("WARN", "RADIO_ARTWORK", &format!("Station artwork image returned HTTP {} for {artwork}.", image_response.status()));
+        return Ok(None);
+    }
+    let mime_type = image_response.header("Content-Type").unwrap_or("")
+        .split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    if !["image/jpeg", "image/png", "image/webp", "image/gif"].contains(&mime_type.as_str()) {
+        logger::log("WARN", "RADIO_ARTWORK", &format!("Station artwork image has unsupported Content-Type '{mime_type}' from {artwork}."));
+        return Ok(None);
+    }
+    const MAX_ARTWORK_BYTES: u64 = 8 * 1024 * 1024;
+    let mut image_bytes = Vec::new();
+    image_response.into_reader().take(MAX_ARTWORK_BYTES + 1).read_to_end(&mut image_bytes)
+        .map_err(|error| format!("Unable to read station artwork image: {error}"))?;
+    if image_bytes.is_empty() || image_bytes.len() as u64 > MAX_ARTWORK_BYTES {
+        logger::log("WARN", "RADIO_ARTWORK", &format!("Station artwork image is empty or exceeds 8 MiB: {artwork}."));
+        return Ok(None);
+    }
+    logger::log("INFO", "RADIO_ARTWORK", &format!("Downloaded station artwork image: {} bytes ({mime_type}).", image_bytes.len()));
+    Ok(Some(format!("data:{mime_type};base64,{}", BASE64_STANDARD.encode(image_bytes))))
 }
 
 #[tauri::command]
