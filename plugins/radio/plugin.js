@@ -262,16 +262,20 @@ export function activate(api) {
           if (art.querySelector('img[data-station-artwork]')) return;
           const cover = makeElement('img', 'absolute inset-0 h-full w-full object-cover opacity-0 transition-opacity duration-300');
           cover.dataset.stationArtwork = 'true';
-          cover.src = artworkUrl;
           cover.alt = station.name;
           cover.decoding = 'async';
-          cover.addEventListener('load', () => {
-            if (!card.isConnected) return;
+          const revealCover = () => {
             cover.classList.remove('opacity-0');
             mark.remove();
+          };
+          cover.addEventListener('load', revealCover, { once: true });
+          cover.addEventListener('error', () => {
+            cover.remove();
+            artworkCache.delete(station.url);
           }, { once: true });
-          cover.addEventListener('error', () => cover.remove(), { once: true });
           art.insertBefore(cover, art.firstChild);
+          cover.src = artworkUrl;
+          if (cover.complete && cover.naturalWidth > 0) revealCover();
         };
         const loadVisibleStationArtwork = card => {
           const target = artworkTargets.get(card);
@@ -281,8 +285,13 @@ export function activate(api) {
           });
         };
         const observeStationCard = card => {
-          if (artworkObserver) artworkObserver.observe(card);
-          else loadVisibleStationArtwork(card);
+          if (!artworkObserver) {
+            loadVisibleStationArtwork(card);
+            return;
+          }
+          requestAnimationFrame(() => {
+            if (!disposed && card.isConnected) artworkObserver.observe(card);
+          });
         };
         if (typeof IntersectionObserver !== 'undefined') {
           artworkObserver = new IntersectionObserver(entries => {
