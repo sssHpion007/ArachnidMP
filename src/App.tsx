@@ -27,7 +27,7 @@ import { TrackDetailsModal } from './components/TrackDetailsModal';
 import { LyricsModal } from './components/LyricsModal';
 import { MissingTracksModal } from './components/MissingTracksModal';
 import { audioEngine } from './services/audioEngine';
-import { fetchAzuraCastNowPlaying, getAzuraCastNowPlayingUrl, parseRadioStreamTitle } from './services/radioStreamMetadata';
+import { fetchAzuraCastNowPlaying, fetchAzuraCastNowPlayingBatch, getAzuraCastNowPlayingUrl, parseRadioStreamTitle } from './services/radioStreamMetadata';
 import { hydrateTrackDetails, libraryRepository } from './services/libraryRepository';
 import type { LibraryCollectionGroup, LibraryCollectionKind } from './services/libraryCollectionIndex';
 import { discordRpc } from './services/discordRpc';
@@ -56,7 +56,7 @@ import { buildLibraryScanPathPlan } from './services/libraryScanPaths';
 import { getTrackTableRangeForViewport, preserveTrackTableScrollAfterDelete } from './utils/trackTableScroll';
 import { arePlaylistDurationMapsEqual } from './utils/playlistDurations';
 import { externalPluginRuntime, openPluginTextFiles } from './services/pluginManager';
-import type { PluginModuleHostServices, PluginStreamRequest, RegisteredPluginModuleView } from './services/pluginManager';
+import type { PluginModuleHostServices, PluginStationNowPlaying, PluginStreamRequest, RegisteredPluginModuleView } from './services/pluginManager';
 import { PluginModuleHostView } from './components/PluginModuleHostView';
 import { DEFAULT_KEYBOARD_SHORTCUTS, KeyboardShortcuts, matchesShortcut, normalizeKeyboardShortcuts } from './services/keyboardShortcuts';
 import { isTauri, convertFileSrc, invoke } from '@tauri-apps/api/core';
@@ -4137,6 +4137,19 @@ export const App: React.FC = () => {
         catch (error) { console.warn('Failed to load radio station artwork:', error); return null; }
       }
       return (await fetchAzuraCastNowPlaying(streamUrl))?.artworkUrl ?? null;
+    },
+    getStationsNowPlaying: async streamUrls => {
+      if (isTauri()) {
+        try { return await invoke<PluginStationNowPlaying[]>('fetch_radio_station_nowplaying_batch', { streamUrls }); }
+        catch (error) { console.warn('Failed to check radio station updates:', error); return []; }
+      }
+      return (await fetchAzuraCastNowPlayingBatch(streamUrls)).flatMap(info => info.streamUrl ? [{
+        streamUrl: info.streamUrl,
+        stationShortcode: info.stationShortcode ?? '',
+        songId: info.songId ?? '',
+        playedAt: info.playedAt,
+        artworkUrl: info.artworkUrl,
+      }] : []);
     },
     getPlayback: () => externalPluginRuntime.getPlaybackSnapshot(),
     subscribePlayback: listener => externalPluginRuntime.subscribePlayback(listener),

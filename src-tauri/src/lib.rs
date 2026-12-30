@@ -1096,6 +1096,93 @@ fn azuracast_nowplaying_endpoint(stream_url: &str) -> Option<String> {
     Some(format!("{scheme}://{authority}/api/nowplaying/{station}"))
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RadioStationNowPlaying {
+    stream_url: String,
+    station_shortcode: String,
+    song_id: String,
+    played_at: Option<i64>,
+    artwork_url: Option<String>,
+}
+
+fn fetch_radio_station_nowplaying_batch_blocking(stream_urls: Vec<String>) -> Result<Vec<RadioStationNowPlaying>, String> {
+    use std::collections::BTreeMap;
+    use std::io::Read;
+    use std::time::Duration;
+
+    let mut stations_by_origin: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+    for stream_url in stream_urls.into_iter().take(64) {
+        let Some(endpoint) = azuracast_nowplaying_endpoint(&stream_url) else { continue; };
+        let Some((scheme, rest)) = endpoint.split_once("://") else { continue; };
+        let Some((authority, path)) = rest.split_once('/') else { continue; };
+        let Some(shortcode) = path.rsplit('/').next().filter(|shortcode| !shortcode.is_empty()) else { continue; };
+        let origin = format!("{scheme}://{authority}");
+        stations_by_origin.entry(origin).or_default().push((stream_url, shortcode.to_string()));
+    }
+
+    let agent = ureq::AgentBuilder::new()
+        .redirects(0)
+        .timeout_connect(Duration::from_secs(4))
+        .timeout_read(Duration::from_secs(6))
+        .build();
+    let mut results = Vec::new();
+    for (origin, requested_stations) in stations_by_origin {
+        let endpoint = format!("{origin}/api/nowplaying");
+        let response = match agent.get(&endpoint).set("Accept", "application/json").set("User-Agent", "ArachnidMP/0.5 radio now-playing").call() {
+            Ok(response) if (200..300).contains(&response.status()) => response,
+            Ok(response) => {
+                logger::log("WARN", "RADIO_ARTWORK", &format!("Batch now-playing API returned HTTP {} for {endpoint}.", response.status()));
+                continue;
+            }
+            Err(error) => {
+                logger::log("WARN", "RADIO_ARTWORK", &format!("Batch now-playing request failed for {endpoint}: {error}"));
+                continue;
+            }
+        };
+        let mut body = String::new();
+        if let Err(error) = response.into_reader().take(8 * 1024 * 1024).read_to_string(&mut body) {
+            logger::log("WARN", "RADIO_ARTWORK", &format!("Unable to read batch now-playing response from {endpoint}: {error}"));
+            continue;
+        }
+        let payload: Vec<serde_json::Value> = match serde_json::from_str(&body) {
+            Ok(payload) => payload,
+            Err(error) => {
+                logger::log("WARN", "RADIO_ARTWORK", &format!("Invalid batch now-playing JSON from {endpoint}: {error}"));
+                continue;
+            }
+        };
+        let by_shortcode: BTreeMap<&str, &serde_json::Value> = payload.iter().filter_map(|item| {
+            item.pointer("/station/shortcode").and_then(serde_json::Value::as_str).map(|code| (code, item))
+        }).collect();
+        for (stream_url, shortcode) in requested_stations {
+            let Some(item) = by_shortcode.get(shortcode.as_str()) else { continue; };
+            let Some(now_playing) = item.get("now_playing") else { continue; };
+            let Some(song) = now_playing.get("song") else { continue; };
+            let artwork_url = song.get("art").and_then(serde_json::Value::as_str).map(str::trim)
+                .filter(|url| url.starts_with("https://") || url.starts_with("http://"))
+                .map(str::to_string);
+            results.push(RadioStationNowPlaying {
+                stream_url,
+                station_shortcode: shortcode,
+                song_id: song.get("id").map(|value| {
+                    value.as_str().map(str::to_string).unwrap_or_else(|| value.to_string())
+                }).unwrap_or_default(),
+                played_at: now_playing.get("played_at").and_then(serde_json::Value::as_i64),
+                artwork_url,
+            });
+        }
+    }
+    Ok(results)
+}
+
+#[tauri::command]
+async fn fetch_radio_station_nowplaying_batch(stream_urls: Vec<String>) -> Result<Vec<RadioStationNowPlaying>, String> {
+    tauri::async_runtime::spawn_blocking(move || fetch_radio_station_nowplaying_batch_blocking(stream_urls))
+        .await
+        .map_err(|error| format!("Station now-playing request failed: {error}"))?
+}
+
 #[cfg(test)]
 mod radio_artwork_tests {
     use super::azuracast_nowplaying_endpoint;
@@ -3455,6 +3542,7 @@ pub fn run() {
             open_plugins_folder,
             read_plugin_data_file,
             fetch_radio_station_artwork,
+            fetch_radio_station_nowplaying_batch,
             write_plugin_data_file,
             read_audio_files,
             scan_library_to_database,

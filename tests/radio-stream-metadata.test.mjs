@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   fetchAzuraCastNowPlaying,
+  fetchAzuraCastNowPlayingBatch,
   getAzuraCastNowPlayingUrl,
   parseRadioStreamTitle,
 } from '../src/services/radioStreamMetadata.ts';
@@ -28,6 +29,42 @@ test('derives the public AzuraCast now-playing endpoint from a station listen UR
     'https://ac.anonops.com/api/nowplaying/anonmetal',
   );
   assert.equal(getAzuraCastNowPlayingUrl('https://stream.example.com/live.mp3'), null);
+});
+
+test('batches Now Playing lookups once per AzuraCast origin and returns only requested stations', async () => {
+  const originalFetch = globalThis.fetch;
+  const requested = [];
+  globalThis.fetch = async url => {
+    requested.push(String(url));
+    return {
+      ok: true,
+      json: async () => [
+        { station: { shortcode: 'anonmetal' }, now_playing: { played_at: 20, song: { id: 8, title: 'One', art: 'https://ac.anonops.com/one.jpg' } } },
+        { station: { shortcode: 'anonrock' }, now_playing: { played_at: 30, song: { id: 'nine', title: 'Two', art: '/two.jpg' } } },
+        { station: { shortcode: 'unrequested' }, now_playing: { song: { id: 'skip', title: 'Skip' } } },
+      ],
+    };
+  };
+  try {
+    const result = await fetchAzuraCastNowPlayingBatch([
+      'https://ac.anonops.com/listen/anonmetal/radio.mp3',
+      'https://ac.anonops.com/listen/anonrock/radio.mp3',
+      'https://ac.anonops.com/listen/anonmetal/alternate.mp3',
+    ]);
+    assert.deepEqual(requested, ['https://ac.anonops.com/api/nowplaying']);
+    assert.equal(result.length, 3);
+    assert.deepEqual(result.map(item => item.streamUrl), [
+      'https://ac.anonops.com/listen/anonmetal/radio.mp3',
+      'https://ac.anonops.com/listen/anonmetal/alternate.mp3',
+      'https://ac.anonops.com/listen/anonrock/radio.mp3',
+    ]);
+    assert.equal(result[0].songId, '8');
+    assert.equal(result[0].playedAt, 20);
+    assert.equal(result[1].artworkUrl, 'https://ac.anonops.com/one.jpg');
+    assert.equal(result[2].artworkUrl, 'https://ac.anonops.com/two.jpg');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
 
 test('reads current title and the station-provided artwork from AzuraCast', async () => {

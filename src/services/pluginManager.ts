@@ -62,6 +62,14 @@ export interface PluginStreamRequest {
   itemId?: string;
 }
 
+export interface PluginStationNowPlaying {
+  streamUrl: string;
+  stationShortcode: string;
+  songId: string;
+  playedAt?: number;
+  artworkUrl?: string;
+}
+
 export interface PluginTextFile {
   name: string;
   text: string;
@@ -75,6 +83,7 @@ export interface PluginModuleApi {
   readonly player: {
     playStream(request: PluginStreamRequest): Promise<void>;
     getStationArtwork?(streamUrl: string): Promise<string | null>;
+    getStationsNowPlaying?(streamUrls: string[]): Promise<PluginStationNowPlaying[]>;
     pause(): Promise<void>;
     resume(): Promise<void>;
     stop(): void;
@@ -118,6 +127,7 @@ export interface PluginModuleHostServices {
   language: 'en' | 'ru';
   playStream(pluginId: string, request: PluginStreamRequest): Promise<void>;
   getStationArtwork(streamUrl: string): Promise<string | null>;
+  getStationsNowPlaying(streamUrls: string[]): Promise<PluginStationNowPlaying[]>;
   pause(pluginId: string): Promise<void>;
   resume(pluginId: string): Promise<void>;
   stop(pluginId: string): void;
@@ -449,6 +459,18 @@ class ExternalPluginRuntime {
             try { url = new URL(streamUrl); } catch { return Promise.resolve(null); }
             if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return Promise.resolve(null);
             return services.getStationArtwork(url.href);
+          },
+          getStationsNowPlaying: streamUrls => {
+            requirePermission('player.stream');
+            if (!Array.isArray(streamUrls)) return Promise.resolve([]);
+            const validUrls = [...new Set(streamUrls.filter((streamUrl): streamUrl is string => {
+              if (typeof streamUrl !== 'string' || streamUrl.length > 2048) return false;
+              try {
+                const url = new URL(streamUrl);
+                return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password;
+              } catch { return false; }
+            }))].slice(0, 64);
+            return services.getStationsNowPlaying(validUrls);
           },
           pause: () => { requirePermission('player.control'); return services.pause(manifest.id); },
           resume: () => { requirePermission('player.control'); return services.resume(manifest.id); },

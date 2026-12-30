@@ -40,10 +40,14 @@ test('radio station cards preload AzuraCast artwork only when visible and ignore
   assert.match(source, /requestArtworkFromApi/);
   assert.match(source, /data:image\\\//);
   assert.match(source, /artworkObserver\.observe\(card\)/);
+  assert.match(source, /getStationsNowPlaying\(urls\)/);
+  assert.match(source, /window\.setInterval\(\(\) => \{ void refreshVisibleStationArt\(\); \}, 15_000\)/);
+  assert.match(source, /if \(artworkPollInFlight\)/);
+  assert.match(source, /opacity 700ms ease/);
   assert.match(source, /if \(shouldRender\) render\(\)/);
   assert.doesNotMatch(source, /snapshot\.currentTime.*render\(\)/s);
-  assert.ok(source.indexOf("cover.addEventListener('load'") < source.indexOf('cover.src = artworkUrl'));
-  assert.ok(source.indexOf('art.insertBefore(cover, art.firstChild)') < source.indexOf('cover.src = artworkUrl'));
+  assert.ok(source.indexOf("cover.addEventListener('load'") < source.indexOf('cover.src = artworkSource'));
+  assert.ok(source.indexOf('target.art.insertBefore(cover, target.art.firstChild)') < source.indexOf('cover.src = artworkSource'));
 });
 
 test('exports a module view through the public plugin activation contract', () => {

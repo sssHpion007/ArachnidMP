@@ -203,10 +203,16 @@ export function activate(api) {
         let dataRevision = 0;
         let fileWriteQueue = Promise.resolve();
         let artworkObserver = null;
+        let artworkPollTimer = null;
+        let artworkPollInFlight = false;
+        let artworkPollQueued = false;
         let playbackRenderKey = '';
         const artworkCache = new Map();
         const artworkRequests = new Map();
         const artworkTargets = new WeakMap();
+        const visibleArtworkCards = new Map();
+        const nowPlayingSignatures = new Map();
+        const displayedArtworkUrls = new Map();
 
         const isRussian = pluginApi.language === 'ru';
         const label = (ru, en) => isRussian ? ru : en;
@@ -222,11 +228,10 @@ export function activate(api) {
             return null;
           }
         };
-        const fetchStationArtwork = streamUrl => {
+        const fetchStationArtwork = (streamUrl, force = false) => {
           const endpoint = getStationNowPlayingUrl(streamUrl);
           if (!endpoint) return Promise.resolve(null);
-          const cached = artworkCache.get(streamUrl);
-          if (cached) return Promise.resolve(cached);
+          if (!force && artworkCache.has(streamUrl)) return Promise.resolve(artworkCache.get(streamUrl) ?? null);
           const existing = artworkRequests.get(streamUrl);
           if (existing) return existing;
           const requestArtworkFromApi = () => fetch(endpoint, { cache: 'no-cache', headers: { Accept: 'application/json' } })
@@ -268,40 +273,195 @@ export function activate(api) {
           artworkRequests.set(streamUrl, request);
           return request;
         };
-        const applyStationArtwork = (card, target, artworkUrl) => {
-          if (!artworkUrl) return;
-          const { art, mark, station } = target;
-          if (art.querySelector('img[data-station-artwork]')) return;
-          const cover = makeElement('img', 'absolute inset-0 h-full w-full object-cover opacity-0 transition-opacity duration-300');
-          cover.dataset.stationArtwork = 'true';
-          cover.alt = station.name;
-          cover.decoding = 'async';
-          const revealCover = () => {
-            cover.classList.remove('opacity-0');
-            mark.remove();
-          };
-          cover.addEventListener('load', revealCover, { once: true });
-          cover.addEventListener('error', () => {
-            console.warn('[Radio] Station artwork image could not be displayed:', artworkUrl);
-            cover.remove();
-            artworkCache.delete(station.url);
-          }, { once: true });
-          art.insertBefore(cover, art.firstChild);
-          cover.src = artworkUrl;
-          if (cover.complete && cover.naturalWidth > 0) revealCover();
-        };
-        const loadVisibleStationArtwork = card => {
-          const target = artworkTargets.get(card);
-          if (!target) return;
-          fetchStationArtwork(target.station.url).then(artworkUrl => {
-            if (artworkUrl) applyStationArtwork(card, target, artworkUrl);
+        const fetchStationNowPlayingBatch = async streamUrls => {
+          const urls = [...new Set(streamUrls)];
+          if (!urls.length) return [];
+          if (typeof pluginApi.player.getStationsNowPlaying === 'function') {
+            try { return await pluginApi.player.getStationsNowPlaying(urls); }
+            catch (error) { console.warn('[Radio] Station now-playing poll failed:', error); return []; }
+          }
+          const groups = new Map();
+          urls.forEach(streamUrl => {
+            const stationEndpoint = getStationNowPlayingUrl(streamUrl);
+            if (!stationEndpoint) return;
+            const endpointUrl = new URL(stationEndpoint);
+            const shortcode = endpointUrl.pathname.split('/').pop();
+            if (!shortcode) return;
+            const origin = endpointUrl.origin;
+            const group = groups.get(origin) || { shortcodes: new Map() };
+            const matchingStreams = group.shortcodes.get(shortcode) || [];
+            matchingStreams.push(streamUrl);
+            group.shortcodes.set(shortcode, matchingStreams);
+            groups.set(origin, group);
           });
+          const results = await Promise.all([...groups].map(async ([origin, group]) => {
+            const controller = new AbortController();
+            const timeout = setTimeout(() => controller.abort(), 6500);
+            try {
+              const response = await fetch(`${origin}/api/nowplaying`, {
+                signal: controller.signal,
+                cache: 'no-cache',
+                headers: { Accept: 'application/json' },
+              });
+              if (!response.ok) throw new Error(`Now-playing API returned HTTP ${response.status}`);
+              const rows = await response.json();
+              if (!Array.isArray(rows)) return [];
+              const byShortcode = new Map(rows.map(row => [String(row?.station?.shortcode ?? ''), row]));
+              const updates = [];
+              for (const [shortcode, matchingStreams] of group.shortcodes) {
+                const row = byShortcode.get(shortcode);
+                const nowPlaying = row?.now_playing;
+                const song = nowPlaying?.song;
+                if (!song) continue;
+                let artworkUrl;
+                if (typeof song.art === 'string' && song.art.trim()) {
+                  try {
+                    const candidate = new URL(song.art, origin);
+                    if (candidate.protocol === 'https:' || candidate.protocol === 'http:') artworkUrl = candidate.href;
+                  } catch { /* Ignore invalid artwork URLs. */ }
+                }
+                matchingStreams.forEach(streamUrl => updates.push({
+                  streamUrl,
+                  stationShortcode: shortcode,
+                  songId: String(song.id ?? ''),
+                  playedAt: Number.isFinite(Number(nowPlaying.played_at)) ? Number(nowPlaying.played_at) : undefined,
+                  artworkUrl,
+                }));
+              }
+              return updates;
+            } catch (error) {
+              console.warn('[Radio] Station now-playing poll failed:', error);
+              return [];
+            } finally {
+              clearTimeout(timeout);
+            }
+          }));
+          return results.flat();
         };
-        const observeStationCard = card => {
-          if (!artworkObserver) {
-            loadVisibleStationArtwork(card);
+        const applyStationArtwork = (card, target, artworkSource, apiArtworkUrl) => {
+          if (!artworkSource) return;
+          if (target.currentCoverSource === artworkSource) {
+            if (apiArtworkUrl) displayedArtworkUrls.set(target.station.url, apiArtworkUrl);
             return;
           }
+          const artworkVersion = (target.artworkVersion || 0) + 1;
+          target.artworkVersion = artworkVersion;
+          const cover = makeElement('img', 'absolute inset-0 z-[11] h-full w-full object-cover opacity-0');
+          cover.dataset.stationArtwork = 'true';
+          cover.alt = target.station.name;
+          cover.decoding = 'async';
+          cover.style.transition = 'opacity 700ms ease';
+          cover.style.opacity = '0';
+          const previousCover = target.currentCover;
+          cover.addEventListener('load', () => {
+            if (!card.isConnected || target.artworkVersion !== artworkVersion) { cover.remove(); return; }
+            cover.style.opacity = '1';
+            target.mark.remove();
+            target.currentCover = cover;
+            target.currentCoverSource = artworkSource;
+            if (apiArtworkUrl) displayedArtworkUrls.set(target.station.url, apiArtworkUrl);
+            if (previousCover && previousCover !== cover) {
+              previousCover.style.opacity = '0';
+              window.setTimeout(() => previousCover.remove(), 750);
+            }
+          }, { once: true });
+          cover.addEventListener('error', () => {
+            if (target.artworkVersion !== artworkVersion) { cover.remove(); return; }
+            console.warn('[Radio] Station artwork image could not be displayed:', artworkSource);
+            cover.remove();
+            artworkCache.delete(target.station.url);
+            displayedArtworkUrls.delete(target.station.url);
+            nowPlayingSignatures.delete(target.station.url);
+          }, { once: true });
+          target.art.insertBefore(cover, target.art.firstChild);
+          cover.src = artworkSource;
+          if (cover.complete && cover.naturalWidth > 0) {
+            cover.style.opacity = '1';
+            target.mark.remove();
+            target.currentCover = cover;
+            target.currentCoverSource = artworkSource;
+            if (apiArtworkUrl) displayedArtworkUrls.set(target.station.url, apiArtworkUrl);
+            if (previousCover && previousCover !== cover) {
+              previousCover.style.opacity = '0';
+              window.setTimeout(() => previousCover.remove(), 750);
+            }
+          }
+        };
+        const fadeStationArtworkToFallback = (card, target) => {
+          const previousCover = target.currentCover;
+          if (!previousCover) return;
+          target.currentCover = null;
+          target.currentCoverSource = '';
+          target.mark.style.opacity = '0';
+          target.mark.style.transition = 'opacity 700ms ease';
+          target.art.append(target.mark);
+          requestAnimationFrame(() => { target.mark.style.opacity = '1'; });
+          previousCover.style.opacity = '0';
+          window.setTimeout(() => previousCover.remove(), 750);
+        };
+        const refreshVisibleStationArt = async () => {
+          if (disposed || visibleArtworkCards.size === 0) return;
+          if (artworkPollInFlight) {
+            artworkPollQueued = true;
+            return;
+          }
+          artworkPollInFlight = true;
+          try {
+            const targetByStream = new Map();
+            for (const [card, target] of visibleArtworkCards) {
+              if (!card.isConnected) {
+                visibleArtworkCards.delete(card);
+                continue;
+              }
+              const streamUrl = target.station.url;
+              const cards = targetByStream.get(streamUrl) || [];
+              cards.push({ card, target });
+              targetByStream.set(streamUrl, cards);
+            }
+            const updates = await fetchStationNowPlayingBatch([...targetByStream.keys()]);
+            const updateByStream = new Map(updates.map(update => [update.streamUrl, update]));
+            const changedStreams = [];
+            for (const [streamUrl, cards] of targetByStream) {
+              const update = updateByStream.get(streamUrl);
+              if (!update) continue;
+              const signature = `${update.playedAt ?? ''}|${update.songId}|${update.artworkUrl ?? ''}`;
+              if (nowPlayingSignatures.get(streamUrl) === signature) continue;
+              nowPlayingSignatures.set(streamUrl, signature);
+              if (!update.artworkUrl) {
+                displayedArtworkUrls.delete(streamUrl);
+                artworkCache.delete(streamUrl);
+                cards.forEach(({ card, target }) => fadeStationArtworkToFallback(card, target));
+                continue;
+              }
+              if (displayedArtworkUrls.get(streamUrl) === update.artworkUrl && artworkCache.has(streamUrl)) continue;
+              changedStreams.push({ streamUrl, artworkUrl: update.artworkUrl, cards });
+            }
+            await Promise.all(changedStreams.map(async ({ streamUrl, artworkUrl, cards }) => {
+              const source = await fetchStationArtwork(streamUrl, true);
+              if (!source) {
+                nowPlayingSignatures.delete(streamUrl);
+                return;
+              }
+              cards.forEach(({ card, target }) => applyStationArtwork(card, target, source, artworkUrl));
+            }));
+          } finally {
+            artworkPollInFlight = false;
+            if (artworkPollQueued && visibleArtworkCards.size > 0 && !disposed) {
+              artworkPollQueued = false;
+              window.setTimeout(() => { void refreshVisibleStationArt(); }, 250);
+            }
+          }
+        };
+        const updateArtworkPolling = () => {
+          if (visibleArtworkCards.size > 0) {
+            if (artworkPollTimer === null) artworkPollTimer = window.setInterval(() => { void refreshVisibleStationArt(); }, 15_000);
+            void refreshVisibleStationArt();
+          } else if (artworkPollTimer !== null) {
+            window.clearInterval(artworkPollTimer);
+            artworkPollTimer = null;
+          }
+        };
+        const observeStationCard = card => {
           requestAnimationFrame(() => {
             if (!disposed && card.isConnected) artworkObserver.observe(card);
           });
@@ -310,9 +470,21 @@ export function activate(api) {
         if (typeof IntersectionObserver !== 'undefined') {
           artworkObserver = new IntersectionObserver(entries => {
             entries.forEach(entry => {
-              if (!entry.isIntersecting) return;
-              artworkObserver.unobserve(entry.target);
-              loadVisibleStationArtwork(entry.target);
+              const card = entry.target;
+              const target = artworkTargets.get(card);
+              if (!target) return;
+              if (entry.isIntersecting) {
+                visibleArtworkCards.set(card, target);
+                const cached = artworkCache.get(target.station.url);
+                if (cached) applyStationArtwork(card, target, cached, displayedArtworkUrls.get(target.station.url));
+                else fetchStationArtwork(target.station.url).then(source => {
+                  if (source && visibleArtworkCards.has(card)) applyStationArtwork(card, target, source, displayedArtworkUrls.get(target.station.url));
+                });
+                updateArtworkPolling();
+              } else {
+                visibleArtworkCards.delete(card);
+                updateArtworkPolling();
+              }
             });
           }, { root, rootMargin: '120px' });
         }
@@ -816,10 +988,10 @@ export function activate(api) {
             event.stopPropagation();
             openStationMenu(station, card, { x: event.clientX, y: event.clientY });
           });
-          const artworkTarget = { station, art, mark };
+          const artworkTarget = { station, art, mark, currentCover: null, currentCoverSource: '' };
           artworkTargets.set(card, artworkTarget);
-          if (artworkCache.get(station.url)) applyStationArtwork(card, artworkTarget, artworkCache.get(station.url));
-          else if (!artworkCache.has(station.url)) observeStationCard(card);
+          if (artworkCache.has(station.url)) applyStationArtwork(card, artworkTarget, artworkCache.get(station.url), displayedArtworkUrls.get(station.url));
+          observeStationCard(card);
           return card;
         };
         const createFolderCard = folder => {
@@ -1019,6 +1191,9 @@ export function activate(api) {
           disposed = true;
           unsubscribe();
           artworkObserver?.disconnect();
+          if (artworkPollTimer !== null) window.clearInterval(artworkPollTimer);
+          artworkPollTimer = null;
+          visibleArtworkCards.clear();
           closeActionMenu();
           pendingDialogFinish?.();
           dialogHost.replaceChildren();
