@@ -23,6 +23,8 @@ export const EQ_PRESETS = [
  */
 class AudioEngine {
   private isUsingNative: boolean = false;
+  private isUsingStream: boolean = false;
+  private currentStreamUrl: string | null = null;
 
   // Playback State
   private isPlaying: boolean = false;
@@ -81,6 +83,7 @@ class AudioEngine {
 
     listen('audio://track-ended', () => {
       this.isPlaying = false;
+      this.isUsingStream = false;
       this.playbackPosition = 0;
       this.seekLatchUntil = 0;
       this.onEndCallback?.();
@@ -96,6 +99,7 @@ class AudioEngine {
     listen<string>('audio://error', (event) => {
       this.isPlaying = false;
       this.isUsingNative = false;
+      this.isUsingStream = false;
       this.onPauseCallback?.();
       this.onErrorCallback?.(new Error(event.payload));
     }).catch(() => {});
@@ -197,6 +201,8 @@ class AudioEngine {
     nativePath?: string,
     fadeOutPrevious: boolean = true
   ): Promise<void> {
+    this.isUsingStream = false;
+    this.currentStreamUrl = null;
     if (isTrackChange) {
       this.playbackPosition = 0;
       this.latchedPosition = 0;
@@ -250,6 +256,32 @@ class AudioEngine {
     }
   }
 
+  public async playStream(url: string): Promise<void> {
+    if (!isTauri()) throw new Error('Network stream playback requires the desktop app.');
+    this.isUsingNative = true;
+    this.isUsingStream = true;
+    this.currentStreamUrl = url;
+    this.isPlaying = false;
+    this.playbackPosition = 0;
+    this.currentTrackDuration = 0;
+    try {
+      await invoke('native_set_fade_config', {
+        mode: this.fadeMode,
+        durationSecs: this.fadeDuration,
+      });
+      await invoke('native_play_stream', {
+        url,
+        volume: this.getEffectiveVolume(),
+        fadeOutPrevious: true,
+      });
+    } catch (error) {
+      this.isUsingStream = false;
+      this.isUsingNative = false;
+      this.onErrorCallback?.(error);
+      throw error;
+    }
+  }
+
   public async pause(): Promise<void> {
     if (!this.isUsingNative || !isTauri()) return;
     try {
@@ -262,7 +294,12 @@ class AudioEngine {
   }
 
   public async resume(): Promise<void> {
-    if (this.isPlaying || !this.isUsingNative || !isTauri()) return;
+    if (this.isPlaying || !isTauri()) return;
+    if (this.currentStreamUrl && !this.isUsingStream) {
+      await this.playStream(this.currentStreamUrl);
+      return;
+    }
+    if (!this.isUsingNative) return;
     try {
       await invoke('native_resume');
       this.isPlaying = true;
@@ -279,6 +316,8 @@ class AudioEngine {
       invoke('native_stop', { fadeOut }).catch((error) => this.onErrorCallback?.(error));
     }
     this.isUsingNative = false;
+    this.isUsingStream = false;
+    this.currentStreamUrl = null;
   }
 
   public seek(seconds: number): void {
@@ -291,7 +330,7 @@ class AudioEngine {
     this.latchedPosition = safeSec;
     this.seekLatchUntil = Date.now() + 350;
 
-    if (this.isUsingNative && isTauri()) {
+    if (this.isUsingNative && isTauri() && !this.isUsingStream) {
       invoke('native_seek', { seconds: safeSec }).catch((error) => this.onErrorCallback?.(error));
       this.onTimeUpdateCallback?.(safeSec);
       if ('mediaSession' in navigator && dur > 0) {

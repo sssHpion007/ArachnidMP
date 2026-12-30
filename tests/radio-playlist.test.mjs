@@ -1,0 +1,61 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { activate, createRadioStations, parseRadioPlaylist } from '../plugins/radio/plugin.js';
+
+const manifest = JSON.parse(await readFile(new URL('../plugins/radio/manifest.json', import.meta.url), 'utf8'));
+
+test('radio ships as an installable API v2 module package', () => {
+  assert.equal(manifest.id, 'radio');
+  assert.equal(manifest.runtime, 'module');
+  assert.equal(manifest.apiVersion, 2);
+  assert.equal(manifest.entry, 'plugin.js');
+  assert.ok(manifest.permissions.includes('player.stream'));
+});
+
+test('exports a module view through the public plugin activation contract', () => {
+  const definition = activate({ language: 'ru' });
+  assert.equal(definition.views.length, 1);
+  assert.equal(definition.views[0].id, 'stations');
+  assert.equal(definition.views[0].label({ language: 'ru' }), 'Радио');
+  assert.equal(definition.views[0].label({ language: 'en' }), 'Radio');
+  assert.equal(typeof definition.views[0].mount, 'function');
+});
+
+test('parses extended M3U station names and skips local or unsafe entries', () => {
+  const stations = parseRadioPlaylist(
+    '\uFEFF#EXTM3U\r\n#PLAYLIST:Favorites\r\n#EXTINF:-1,News & Talk\r\nhttps://radio.example/live\r\n#EXTINF:-1,Local file\r\n../music.mp3\r\njavascript:alert(1)\r\n',
+    'stations.m3u',
+  );
+  assert.deepEqual(stations, [{ name: 'News & Talk', url: 'https://radio.example/live' }]);
+});
+
+test('parses PLS entries in numeric order and falls back to host names', () => {
+  const stations = parseRadioPlaylist(
+    '[playlist]\nNumberOfEntries=2\nFile2=https://two.example/stream\nTitle2=Second\nFile1=http://one.example:8000/live\nLength1=-1\nVersion=2\n',
+    'stations.pls',
+  );
+  assert.deepEqual(stations, [
+    { name: 'one.example', url: 'http://one.example:8000/live' },
+    { name: 'Second', url: 'https://two.example/stream' },
+  ]);
+});
+
+test('auto-detects PLS and deduplicates URLs', () => {
+  const stations = parseRadioPlaylist(
+    '[playlist]\nFile1=https://radio.example/live\nFile2=https://radio.example/live\n',
+    'stations.txt',
+  );
+  assert.equal(stations.length, 1);
+});
+
+test('adds stations without duplicating already saved stream URLs', () => {
+  const existing = [{ id: 'old', name: 'Existing', url: 'https://radio.example/live', sourceFile: 'old.m3u', addedAt: 1 }];
+  const result = createRadioStations([
+    { name: 'Duplicate', url: 'https://radio.example/live' },
+    { name: 'New', url: 'https://new.example/live' },
+  ], 'new.m3u', existing, 100);
+  assert.equal(result.length, 2);
+  assert.equal(result[1].name, 'New');
+  assert.equal(result[1].sourceFile, 'new.m3u');
+});

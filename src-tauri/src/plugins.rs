@@ -6,7 +6,8 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
-const PLUGIN_API_VERSION: u32 = 1;
+const WORKER_PLUGIN_API_VERSION: u32 = 1;
+const MODULE_PLUGIN_API_VERSION: u32 = 2;
 const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 const MAX_PLUGIN_SOURCE_BYTES: u64 = 512 * 1024;
 const MAX_PREFERENCES_BYTES: usize = 1024 * 1024;
@@ -20,6 +21,8 @@ pub struct PluginManifest {
     #[serde(default)]
     pub description: String,
     pub api_version: u32,
+    #[serde(default = "default_runtime")]
+    pub runtime: String,
     pub entry: String,
     #[serde(skip_deserializing, default)]
     pub fingerprint: String,
@@ -27,6 +30,10 @@ pub struct PluginManifest {
     pub permissions: Vec<String>,
     #[serde(default)]
     pub settings: Vec<PluginSettingDefinition>,
+}
+
+fn default_runtime() -> String {
+    "worker".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -68,7 +75,20 @@ pub struct PluginPreference {
 }
 
 fn plugins_dir() -> PathBuf {
-    crate::storage::get_portable_base_dir().join("plugins")
+    let portable_plugins = crate::storage::get_portable_base_dir().join("plugins");
+    if portable_plugins.is_dir() {
+        return portable_plugins;
+    }
+
+    #[cfg(debug_assertions)]
+    {
+        let workspace_plugins = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("plugins");
+        if workspace_plugins.is_dir() {
+            return workspace_plugins;
+        }
+    }
+
+    portable_plugins
 }
 
 fn preferences_path() -> PathBuf {
@@ -111,14 +131,27 @@ fn validate_manifest(manifest: &PluginManifest, directory_id: &str) -> Result<()
     if manifest.description.chars().count() > 500 {
         return Err("Plugin description is too long".to_string());
     }
-    if manifest.api_version != PLUGIN_API_VERSION {
-        return Err(format!("Unsupported plugin API version {}", manifest.api_version));
+    let expected_api_version = match manifest.runtime.as_str() {
+        "worker" => WORKER_PLUGIN_API_VERSION,
+        "module" => MODULE_PLUGIN_API_VERSION,
+        _ => return Err("Plugin runtime must be 'worker' or 'module'".to_string()),
+    };
+    if manifest.api_version != expected_api_version {
+        return Err(format!(
+            "Plugin runtime '{}' requires API version {}, found {}",
+            manifest.runtime, expected_api_version, manifest.api_version
+        ));
     }
     if !is_safe_entry(&manifest.entry) {
         return Err("Plugin entry must be a .js file in the plugin folder".to_string());
     }
+    let allowed_permissions: &[&str] = if manifest.runtime == "worker" {
+        &["playback.read"]
+    } else {
+        &["player.stream", "player.control", "files.openTextFiles", "storage"]
+    };
     if manifest.permissions.len() > 16
-        || manifest.permissions.iter().any(|permission| permission != "playback.read")
+        || manifest.permissions.iter().any(|permission| !allowed_permissions.contains(&permission.as_str()))
     {
         return Err("Plugin requests an unsupported permission".to_string());
     }
@@ -316,7 +349,8 @@ mod tests {
             name: "Sample plugin".to_string(),
             version: "1.0.0".to_string(),
             description: String::new(),
-            api_version: PLUGIN_API_VERSION,
+            api_version: WORKER_PLUGIN_API_VERSION,
+            runtime: "worker".to_string(),
             entry: "plugin.js".to_string(),
             fingerprint: String::new(),
             permissions: vec!["playback.read".to_string()],
@@ -344,8 +378,12 @@ mod tests {
         manifest.permissions.push("filesystem.read".to_string());
         assert!(validate_manifest(&manifest, "sample-plugin").is_err());
         manifest.permissions.clear();
-        manifest.api_version = PLUGIN_API_VERSION + 1;
+        manifest.api_version = WORKER_PLUGIN_API_VERSION + 1;
         assert!(validate_manifest(&manifest, "sample-plugin").is_err());
+        manifest.runtime = "module".to_string();
+        manifest.api_version = MODULE_PLUGIN_API_VERSION;
+        manifest.permissions = vec!["player.stream".to_string()];
+        assert!(validate_manifest(&manifest, "sample-plugin").is_ok());
     }
 
     #[test]

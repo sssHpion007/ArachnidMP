@@ -17,7 +17,8 @@ import {
 import { ThemeMode } from '../types/music';
 import { AppLanguage, getTranslations } from '../i18n';
 
-export type MainViewType = 'tracks' | 'playlists' | 'albums' | 'artists' | 'favorites' | 'genres';
+export type CoreViewType = 'tracks' | 'playlists' | 'albums' | 'artists' | 'favorites' | 'genres';
+export type MainViewType = CoreViewType | `plugin:${string}`;
 
 export interface NavigationTabDefinition {
   id: MainViewType;
@@ -52,6 +53,7 @@ interface TopBarProps {
   navigationTabOrder?: string[];
   language?: AppLanguage;
   hasUpdate?: boolean;
+  pluginTabs?: Array<{ id: MainViewType; label: string; icon: LucideIcon }>;
 }
 
 export const TopBar: React.FC<TopBarProps> = ({
@@ -72,6 +74,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   navigationTabOrder,
   language = 'ru',
   hasUpdate = false,
+  pluginTabs = [],
 }) => {
   const [windowWidth, setWindowWidth] = useState<number>(window.innerWidth);
   const [isSearchExpanded, setIsSearchExpanded] = useState<boolean>(false);
@@ -132,12 +135,14 @@ export const TopBar: React.FC<TopBarProps> = ({
     }
   }, [isSearchExpanded]);
 
-  const allNavTabs = getMainNavigationTabs(t);
-  const navTabs = navigationTabOrder
+  const allNavTabs: NavigationTabDefinition[] = [...getMainNavigationTabs(t), ...pluginTabs];
+  const orderedNavTabs = navigationTabOrder
     ? navigationTabOrder
       .map(id => allNavTabs.find(tab => tab.id === id))
       .filter((tab): tab is NavigationTabDefinition => Boolean(tab))
     : allNavTabs;
+  const orderedIds = new Set(orderedNavTabs.map(tab => tab.id));
+  const navTabs = [...orderedNavTabs, ...pluginTabs.filter(tab => !orderedIds.has(tab.id))];
   const navTabsKey = navTabs.map(tab => tab.id).join('|');
 
   // Breakpoints: narrow transformation starts at 780px to prevent crowding with side buttons

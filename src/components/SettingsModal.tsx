@@ -46,7 +46,8 @@ import {
   GripVertical,
   Puzzle,
   Search,
-  RotateCcw
+  RotateCcw,
+  type LucideIcon,
 } from 'lucide-react';
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
@@ -386,6 +387,7 @@ interface SettingsModalProps {
   discordCoverHost: DiscordCoverHost;
   onSetDiscordCoverHost: (host: DiscordCoverHost) => void;
   navigationTabOrder: string[];
+  pluginTabs?: Array<{ id: string; label: string; icon: LucideIcon }>;
   onAddNavigationTab: (tabId: string) => void;
   onRemoveNavigationTab: (tabId: string) => void;
   onReorderNavigationTabs: (tabOrder: string[]) => void;
@@ -475,6 +477,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   discordCoverHost,
   onSetDiscordCoverHost,
   navigationTabOrder,
+  pluginTabs = [],
   onAddNavigationTab,
   onRemoveNavigationTab,
   onReorderNavigationTabs,
@@ -593,18 +596,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     return () => { void externalPluginRuntime.stopAll(); };
   }, [refreshExternalPlugins]);
 
-  useEffect(() => {
-    externalPluginRuntime.updatePlayback({
-      track: currentTrack ? {
-        title: currentTrack.title || '',
-        artist: currentTrack.artist || '',
-        album: currentTrack.album || '',
-        duration: currentTrack.duration || 0,
-      } : null,
-      isPlaying,
-      currentTime,
-    });
-  }, [currentTrack?.id, currentTrack?.title, currentTrack?.artist, currentTrack?.album, currentTrack?.duration, isPlaying, currentTime]);
+
 
   const handleToggleExternalPlugin = async (plugin: ExternalPluginManifest, enabled: boolean) => {
     const current = pluginPreferences.plugins[plugin.id] ?? { enabled: false, trustedFingerprint: null, settings: {} };
@@ -1412,7 +1404,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   };
 
-  const navTabConfigs = getMainNavigationTabs(t);
+  const navTabConfigs = [...getMainNavigationTabs(t), ...pluginTabs];
   const getReorderedNavigationTabOrder = (sourceId: string, targetId: string, afterTarget: boolean, baseOrder: string[]) => {
     if (sourceId === targetId) return null;
     const registeredIds = new Set<string>(navTabConfigs.map(tab => tab.id));
@@ -1428,10 +1420,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     const nextOrder = baseOrder.map(id => registeredIds.has(id) ? reorderedVisibleIds[visibleIndex++] : id);
     return nextOrder.every((id, index) => id === baseOrder[index]) ? null : nextOrder;
   };
-  const visibleNavigationTabs = (navigationTabDragOrder ?? navigationTabOrder)
+  const pluginTabIds = new Set(pluginTabs.map(tab => tab.id));
+  const visibleNavigationOrder = [
+    ...(navigationTabDragOrder ?? navigationTabOrder),
+    ...pluginTabs.map(tab => tab.id).filter(id => !(navigationTabDragOrder ?? navigationTabOrder).includes(id)),
+  ];
+  const visibleNavigationTabs = visibleNavigationOrder
     .map(id => navTabConfigs.find(tab => tab.id === id))
     .filter((tab): tab is (typeof navTabConfigs)[number] => Boolean(tab));
-  const availableNavigationTabs = navTabConfigs.filter(tab => !navigationTabOrder.includes(tab.id));
+  const availableNavigationTabs = navTabConfigs.filter(tab => !pluginTabIds.has(tab.id) && !navigationTabOrder.includes(tab.id));
 
   const startNavigationTabDrag = (event: React.PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0 || (event.target instanceof Element && event.target.closest('button'))) return;
@@ -1443,9 +1440,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     event.stopPropagation();
     listElement.setPointerCapture(event.pointerId);
     draggedNavigationTabIdRef.current = tabId;
-    navigationTabDragOrderRef.current = [...navigationTabOrder];
+    navigationTabDragOrderRef.current = [...visibleNavigationOrder];
     setDraggedNavigationTabId(tabId);
-    setNavigationTabDragOrder([...navigationTabOrder]);
+    setNavigationTabDragOrder([...visibleNavigationOrder]);
   };
 
   const moveNavigationTabDrag = (event: React.PointerEvent<HTMLDivElement>) => {
@@ -3067,7 +3064,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             type="button"
                             title={`${t.settings.removeNavigationTab}: ${tab.label}`}
                             aria-label={`${t.settings.removeNavigationTab}: ${tab.label}`}
-                            disabled={visibleNavigationTabs.length <= 1}
+                            disabled={visibleNavigationTabs.length <= 1 || pluginTabIds.has(tab.id)}
                             onClick={() => onRemoveNavigationTab(tab.id)}
                             className="rounded-md p-0.5 text-md3-on-surface-variant transition-colors hover:bg-red-500/10 hover:text-red-400 disabled:cursor-default disabled:opacity-30"
                           >

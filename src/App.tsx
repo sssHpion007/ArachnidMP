@@ -54,6 +54,9 @@ import { coverVariantUrl, isCachedCoverUrl } from './utils/coverArt';
 import { buildLibraryScanPathPlan } from './services/libraryScanPaths';
 import { getTrackTableRangeForViewport, preserveTrackTableScrollAfterDelete } from './utils/trackTableScroll';
 import { arePlaylistDurationMapsEqual } from './utils/playlistDurations';
+import { externalPluginRuntime, openPluginTextFiles } from './services/pluginManager';
+import type { PluginModuleHostServices, PluginStreamRequest, RegisteredPluginModuleView } from './services/pluginManager';
+import { PluginModuleHostView } from './components/PluginModuleHostView';
 import { DEFAULT_KEYBOARD_SHORTCUTS, KeyboardShortcuts, matchesShortcut, normalizeKeyboardShortcuts } from './services/keyboardShortcuts';
 import { isTauri, convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { emitTo, listen } from '@tauri-apps/api/event';
@@ -69,7 +72,7 @@ import { currentMonitor } from '@tauri-apps/api/window';
 import { LogicalSize, PhysicalPosition, PhysicalSize } from '@tauri-apps/api/dpi';
 import { MiniPlayer } from './components/MiniPlayer';
 import type { MiniLyricsTrack } from './components/MiniLyricsPane';
-import { ArrowLeft, Play, Disc3, Mic2, Tag, Trash2, ListMusic } from 'lucide-react';
+import { ArrowLeft, Play, Disc3, Mic2, Tag, Trash2, ListMusic, Radio, Music } from 'lucide-react';
 
 const MINI_WINDOW_WIDTH = 320;
 const MINI_WINDOW_HEIGHT = 560;
@@ -153,6 +156,7 @@ const INITIAL_PLAYLISTS: Playlist[] = [
 
 const DEFAULT_NAVIGATION_TAB_ORDER: MainViewType[] = ['tracks', 'playlists', 'albums', 'artists', 'favorites', 'genres'];
 const isMainViewType = (id: string): id is MainViewType => DEFAULT_NAVIGATION_TAB_ORDER.includes(id as MainViewType);
+const isPluginViewId = (id: string): boolean => id.startsWith('plugin:');
 
 const normalizeNavigationTabOrder = (value: unknown): string[] => {
   const ids = Array.isArray(value)
@@ -301,6 +305,13 @@ export const App: React.FC = () => {
   const nativeCatalogRefreshPendingRef = useRef(false);
   const missingCheckRunningRef = useRef(false);
   const [playlists, setPlaylists] = useState<Playlist[]>(INITIAL_PLAYLISTS);
+  const [pluginData, setPluginData] = useState<Record<string, Record<string, unknown>>>({});
+  const pluginDataRef = useRef(pluginData);
+  pluginDataRef.current = pluginData;
+  const [pluginPlaybackError, setPluginPlaybackError] = useState<string | null>(null);
+  const [modulePluginViews, setModulePluginViews] = useState<RegisteredPluginModuleView[]>(() => externalPluginRuntime.getModuleViews());
+  const pluginViewIdsRef = useRef(new Set<string>());
+  useEffect(() => externalPluginRuntime.subscribeViews(setModulePluginViews), []);
   const nativePlaylistCoverRequests = useMemo(() => playlists
     .filter(playlist => playlist.trackIds.length > 0)
     .map(playlist => ({ playlistId: playlist.id, trackIds: playlist.trackIds, limit: 8 }))
@@ -484,7 +495,7 @@ export const App: React.FC = () => {
   const [discordCustomClientId, setDiscordCustomClientId] = useState<string>('');
   const [discordCoverHost, setDiscordCoverHost] = useState<DiscordCoverHost>('auto');
   const [navigationTabOrder, setNavigationTabOrder] = useState<string[]>(DEFAULT_NAVIGATION_TAB_ORDER);
-  const visibleTabs = useMemo<Record<MainViewType, boolean>>(() => ({
+  const visibleTabs = useMemo<Record<string, boolean>>(() => ({
     tracks: navigationTabOrder.includes('tracks'),
     playlists: navigationTabOrder.includes('playlists'),
     albums: navigationTabOrder.includes('albums'),
@@ -493,7 +504,7 @@ export const App: React.FC = () => {
     genres: navigationTabOrder.includes('genres'),
   }), [navigationTabOrder]);
   useEffect(() => {
-    if (navigationTabOrder.includes(currentView)) return;
+    if ((isMainViewType(currentView) && navigationTabOrder.includes(currentView)) || pluginViewIdsRef.current.has(currentView)) return;
     const firstAvailable = navigationTabOrder.find(isMainViewType) || 'tracks';
     setCurrentView(firstAvailable);
     setSelectedPlaylistId(null);
@@ -1665,6 +1676,14 @@ export const App: React.FC = () => {
           if (parsed.playlistGroups && Array.isArray(parsed.playlistGroups)) {
             setPlaylistGroups(parsed.playlistGroups);
           }
+          const restoredPluginData = parsed.pluginData && typeof parsed.pluginData === 'object' && !Array.isArray(parsed.pluginData)
+            ? parsed.pluginData as Record<string, Record<string, unknown>>
+            : {};
+          if (Array.isArray(parsed.radioStations) && !Array.isArray(restoredPluginData.radio?.stations)) {
+            setPluginData({ ...restoredPluginData, radio: { ...(restoredPluginData.radio ?? {}), stations: parsed.radioStations } });
+          } else {
+            setPluginData(restoredPluginData);
+          }
           if (parsed.themeMode) setThemeMode(parsed.themeMode);
           if (parsed.seedColor) setSeedColor(parsed.seedColor);
           if (parsed.secondarySeedColor) setSecondarySeedColor(parsed.secondarySeedColor);
@@ -1689,7 +1708,8 @@ export const App: React.FC = () => {
             setDiscordCoverHost(parsed.discordCoverHost as DiscordCoverHost);
           }
           if (Array.isArray(parsed.navigationTabOrder)) {
-            setNavigationTabOrder(normalizeNavigationTabOrder(parsed.navigationTabOrder));
+            const savedOrder = normalizeNavigationTabOrder(parsed.navigationTabOrder);
+            setNavigationTabOrder(savedOrder.map(id => id === 'radio' ? 'plugin:radio/stations' : id));
           } else if (parsed.visibleTabs && typeof parsed.visibleTabs === 'object') {
             const legacyVisibleTabs = parsed.visibleTabs as Record<string, unknown>;
             const migratedOrder = [
@@ -1819,11 +1839,12 @@ export const App: React.FC = () => {
       autoScanOnStartup,
       closeBehavior,
       startupInterface,
+      pluginData,
     };
     invoke('save_portable_settings', { data: JSON.stringify(settings) }).catch(error => {
       console.warn('Failed to save settings:', error);
     });
-  }, [themeMode, seedColor, secondarySeedColor, appTheme, language, discordEnabled, discordPluginEnabled, keyboardShortcuts, showDiscordButton, discordShowPlayIcon, discordShowPauseIcon, discordFallbackIcon, discordStatusMode, discordCustomClientId, discordCoverHost, visibleTabs, navigationTabOrder, colorSchemeMode, outputDeviceId, fadeMode, fadeDuration, watchedFolders, autoScanOnStartup, closeBehavior, startupInterface, startupDataLoaded]);
+  }, [themeMode, seedColor, secondarySeedColor, appTheme, language, discordEnabled, discordPluginEnabled, keyboardShortcuts, showDiscordButton, discordShowPlayIcon, discordShowPauseIcon, discordFallbackIcon, discordStatusMode, discordCustomClientId, discordCoverHost, visibleTabs, navigationTabOrder, colorSchemeMode, outputDeviceId, fadeMode, fadeDuration, watchedFolders, autoScanOnStartup, closeBehavior, startupInterface, pluginData, startupDataLoaded]);
 
   // Browser-only fallback retains its existing single localStorage document format.
   useEffect(() => {
@@ -1859,13 +1880,14 @@ export const App: React.FC = () => {
       autoScanOnStartup,
       closeBehavior,
       startupInterface,
+      pluginData,
     });
     try {
       localStorage.setItem('arachnid_portable_data', dataToSave);
     } catch (error) {
       console.warn('Failed to save browser library data:', error);
     }
-  }, [tracks, playlists, playlistFolders, playlistGroups, themeMode, seedColor, secondarySeedColor, appTheme, language, discordEnabled, discordPluginEnabled, keyboardShortcuts, showDiscordButton, discordShowPlayIcon, discordShowPauseIcon, discordFallbackIcon, discordStatusMode, discordCustomClientId, discordCoverHost, visibleTabs, navigationTabOrder, colorSchemeMode, outputDeviceId, fadeMode, fadeDuration, watchedFolders, autoScanOnStartup, closeBehavior, startupInterface]);
+  }, [tracks, playlists, playlistFolders, playlistGroups, themeMode, seedColor, secondarySeedColor, appTheme, language, discordEnabled, discordPluginEnabled, keyboardShortcuts, showDiscordButton, discordShowPlayIcon, discordShowPauseIcon, discordFallbackIcon, discordStatusMode, discordCustomClientId, discordCoverHost, visibleTabs, navigationTabOrder, colorSchemeMode, outputDeviceId, fadeMode, fadeDuration, watchedFolders, autoScanOnStartup, closeBehavior, startupInterface, pluginData]);
 
   // Reveal the native window only after portable preferences have loaded, so the
   // selected startup layout is already active when the user sees it.
@@ -1949,6 +1971,7 @@ export const App: React.FC = () => {
       // fire before currentTrackRef catches up, which may resend the previous track.
       onPlay: () => {
         setIsPlaying(true);
+        setPluginPlaybackError(null);
       },
       onPause: () => {
         setIsPlaying(false);
@@ -1978,6 +2001,9 @@ export const App: React.FC = () => {
       onError: async (err) => {
         console.warn('AudioEngine playback error:', err);
         const cur = currentTrackRef.current;
+        if (cur?.id.startsWith('host-plugin:')) {
+          setPluginPlaybackError(err instanceof Error ? err.message : String(err));
+        }
         if (cur?.path && isTauri()) {
           try {
             const exists = await invoke<boolean>('check_file_exists', { path: cur.path });
@@ -2703,6 +2729,9 @@ export const App: React.FC = () => {
         ? `Поиск в «${currentDetail.title}»...`
         : `Search in "${currentDetail.title}"...`;
     }
+    if (isPluginViewId(currentView)) {
+      return language === 'ru' ? 'Поиск по разделу плагина...' : 'Search plugin view...';
+    }
     switch (currentView) {
       case 'playlists':
         return language === 'ru' ? 'Поиск по плейлистам и папкам...' : 'Search playlists and folders...';
@@ -2922,7 +2951,11 @@ export const App: React.FC = () => {
         if (document.activeElement && document.activeElement instanceof HTMLElement) {
           document.activeElement.blur();
         }
-        const activeTabs = navigationTabOrder.filter(isMainViewType);
+        const availablePluginTabIds = new Set<string>(modulePluginViews.map(view => view.tabId));
+        const activeTabs = [
+          ...navigationTabOrder.filter((id): id is MainViewType => isMainViewType(id) || availablePluginTabIds.has(id)),
+          ...modulePluginViews.map(view => view.tabId as MainViewType).filter(id => !navigationTabOrder.includes(id)),
+        ];
         if (activeTabs.length > 0) {
           const currentIdx = activeTabs.indexOf(currentView);
           let nextIdx: number;
@@ -3971,6 +4004,102 @@ export const App: React.FC = () => {
     audioEngine.stop(true);
   };
 
+  const handlePluginPlayStream = async (pluginId: string, request: PluginStreamRequest) => {
+    const streamTrack: Track = {
+      id: `host-plugin:${pluginId}:${request.itemId ?? request.url}`,
+      title: request.title,
+      artist: request.artist || pluginId,
+      album: request.album || pluginId,
+      duration: 0,
+      src: request.url,
+      coverArt: request.artwork,
+      dateAdded: Date.now(),
+      playCount: 0,
+      isFavorite: false,
+      format: 'Internet stream',
+    };
+    setQueue([]);
+    setQueueIndex(-1);
+    setCurrentTrack(streamTrack);
+    setCurrentTime(0);
+    setDuration(0);
+    setIsLyricsOpen(false);
+    setPluginPlaybackError(null);
+    setIsPlaying(false);
+    await audioEngine.playStream(request.url);
+  };
+
+  const isPluginStreamActive = (pluginId: string) => currentTrackRef.current?.id.startsWith(`host-plugin:${pluginId}:`) ?? false;
+
+  const handlePluginPause = async (pluginId: string) => {
+    if (isPluginStreamActive(pluginId)) await audioEngine.pause();
+  };
+
+  const handlePluginResume = async (pluginId: string) => {
+    if (isPluginStreamActive(pluginId)) await audioEngine.resume();
+  };
+
+  const handlePluginStop = (pluginId: string) => {
+    if (!isPluginStreamActive(pluginId)) return;
+    audioEngine.stop(false);
+    setCurrentTrack(null);
+    setCurrentTime(0);
+    setDuration(0);
+    setIsPlaying(false);
+  };
+
+  const setPluginStorageValue = useCallback(<T,>(pluginId: string, key: string, value: T) => {
+    setPluginData(previous => {
+      const next = { ...previous, [pluginId]: { ...(previous[pluginId] ?? {}), [key]: value } };
+      pluginDataRef.current = next;
+      return next;
+    });
+  }, []);
+
+  const pluginModuleHostServices: PluginModuleHostServices = {
+    language: language === 'ru' ? 'ru' : 'en',
+    playStream: (pluginId, request) => handlePluginPlayStream(pluginId, request),
+    pause: pluginId => handlePluginPause(pluginId),
+    resume: pluginId => handlePluginResume(pluginId),
+    stop: pluginId => handlePluginStop(pluginId),
+    getPlayback: () => externalPluginRuntime.getPlaybackSnapshot(),
+    subscribePlayback: listener => externalPluginRuntime.subscribePlayback(listener),
+    openTextFiles: openPluginTextFiles,
+    getStorageValue: (pluginId, key, fallback) => {
+      const value = pluginDataRef.current[pluginId]?.[key];
+      return value === undefined ? fallback : value as typeof fallback;
+    },
+    setStorageValue: setPluginStorageValue,
+  };
+  externalPluginRuntime.configureHostServices(pluginModuleHostServices);
+
+  useEffect(() => {
+    const id = currentTrack?.id ?? '';
+    const pluginSource = id.startsWith('host-plugin:') ? id.slice('host-plugin:'.length) : '';
+    const separator = pluginSource.indexOf(':');
+    externalPluginRuntime.updatePlayback({
+      track: currentTrack ? {
+        title: currentTrack.title || '',
+        artist: currentTrack.artist || '',
+        album: currentTrack.album || '',
+        duration: currentTrack.duration || 0,
+      } : null,
+      isPlaying,
+      currentTime,
+      pluginId: separator >= 0 ? pluginSource.slice(0, separator) : null,
+      itemId: separator >= 0 ? pluginSource.slice(separator + 1) : null,
+      error: pluginPlaybackError,
+    });
+  }, [currentTrack?.id, currentTrack?.title, currentTrack?.artist, currentTrack?.album, currentTrack?.duration, currentTrack?.coverArt, isPlaying, currentTime, pluginPlaybackError]);
+
+  pluginViewIdsRef.current = new Set(modulePluginViews.map(view => view.tabId));
+  const pluginNavigationTabs = modulePluginViews.map(view => ({
+    id: view.tabId as MainViewType,
+    label: view.label,
+    icon: view.icon === 'radio' ? Radio : view.icon === 'music' ? Music : ListMusic,
+  }));
+  const activePluginView = modulePluginViews.find(view => view.tabId === currentView);
+
   const handlePlayPause = async () => {
     if (!currentTrack) {
       if (queue.length > 0) {
@@ -4024,6 +4153,10 @@ export const App: React.FC = () => {
   };
 
   const handleTrackEnded = () => {
+    if (currentTrackRef.current?.id.startsWith('host-plugin:')) {
+      setIsPlaying(false);
+      return;
+    }
     if (repeatMode === 'one') {
       const cur = currentTrackRef.current;
       if (discordEnabledRef.current && discordPluginEnabledRef.current && cur) {
@@ -4260,6 +4393,7 @@ export const App: React.FC = () => {
   };
 
   const handleRemoveNavigationTab = (tabId: string) => {
+    if (isPluginViewId(tabId)) return;
     const knownVisibleTabs = navigationTabOrder.filter(isMainViewType);
     if (isMainViewType(tabId) && knownVisibleTabs.length <= 1) return;
     const nextOrder = navigationTabOrder.filter(id => id !== tabId);
@@ -5720,6 +5854,7 @@ export const App: React.FC = () => {
         navigationTabOrder={navigationTabOrder}
         language={language}
         hasUpdate={hasUpdate}
+        pluginTabs={pluginNavigationTabs}
       />
 
       {/* Main Content Area (Full width, No sidebar) */}
@@ -5822,6 +5957,8 @@ export const App: React.FC = () => {
               scrollPreserveToken={playlistReorderScrollPreserveToken}
             />
           </div>
+        ) : activePluginView ? (
+          <PluginModuleHostView key={activePluginView.tabId} view={activePluginView} />
         ) : currentView === 'playlists' ? (
           <div key="playlists-grid-view" className={`flex-1 flex flex-col min-h-0 overflow-hidden ${detailNavDirection === 'backward' ? 'anim-view-slide-left' : ''}`}>
             <PlaylistsGridView
@@ -6107,6 +6244,7 @@ export const App: React.FC = () => {
         discordCoverHost={discordCoverHost}
         onSetDiscordCoverHost={setDiscordCoverHost}
         navigationTabOrder={navigationTabOrder}
+        pluginTabs={pluginNavigationTabs}
         onAddNavigationTab={handleAddNavigationTab}
         onRemoveNavigationTab={handleRemoveNavigationTab}
         onReorderNavigationTabs={handleReorderNavigationTabs}

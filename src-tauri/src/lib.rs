@@ -6,6 +6,7 @@ mod player;
 mod logger;
 mod memory_diagnostics;
 mod plugins;
+mod network_stream;
 #[cfg(target_os = "windows")]
 mod portable_updater;
 
@@ -3333,6 +3334,7 @@ pub fn run() {
             batch_check_files_exist,
             pick_single_audio_file,
             native_play,
+            native_play_stream,
             native_pause,
             native_resume,
             native_stop,
@@ -3792,6 +3794,20 @@ fn native_play(
         repeat_one,
         fade_out_previous.unwrap_or(true),
     )
+}
+
+#[tauri::command]
+fn native_play_stream(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    url: String,
+    volume: Option<f32>,
+    fade_out_previous: Option<bool>,
+) -> Result<(), String> {
+    memory_diagnostics::sample_now("native-stream-play-request");
+    network_stream::validate_url(&url)?;
+    state.player.set_app_handle(app);
+    state.player.play_stream(url, volume.unwrap_or(1.0), fade_out_previous.unwrap_or(true))
 }
 
 #[tauri::command]

@@ -22,6 +22,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 use crate::logger;
+use crate::network_stream::NetworkAudioSource;
 
 #[derive(Clone, Debug)]
 pub struct GlitchReport {
@@ -231,9 +232,11 @@ where
     }
 }
 
+#[derive(Clone, Debug)]
+pub enum PlaybackSource { LocalFile(String), NetworkStream(String) }
+
 pub enum PlayerCmd {
-    Play {
-        path: String,
+    Play { source: PlaybackSource,
         offset_secs: f64,
         volume: f32,
         duration_hint: Option<f64>,
@@ -341,7 +344,7 @@ impl NativePlayer {
         let sender = self.sender.lock().map_err(|e| e.to_string())?;
         sender
             .send(PlayerCmd::Play {
-                path,
+                source: PlaybackSource::LocalFile(path),
                 offset_secs,
                 volume,
                 duration_hint,
@@ -349,6 +352,14 @@ impl NativePlayer {
                 fade_out_previous,
             })
             .map_err(|e| e.to_string())
+    }
+
+    pub fn play_stream(&self, url: String, volume: f32, fade_out_previous: bool) -> Result<(), String> {
+        let sender = self.sender.lock().map_err(|error| error.to_string())?;
+        sender.send(PlayerCmd::Play {
+            source: PlaybackSource::NetworkStream(url), offset_secs: 0.0, volume,
+            duration_hint: None, repeat_one: Some(false), fade_out_previous,
+        }).map_err(|error| error.to_string())
     }
 
     pub fn pause(&self) -> Result<(), String> {
@@ -754,6 +765,7 @@ impl Source for M4aSymphoniaDecoder {
 enum TrackDecoder {
     Rodio(Decoder<BufReader<File>>),
     M4a(M4aSymphoniaDecoder),
+    Stream(NetworkAudioSource),
 }
 
 impl Iterator for TrackDecoder {
@@ -763,6 +775,7 @@ impl Iterator for TrackDecoder {
         match self {
             Self::Rodio(decoder) => decoder.next(),
             Self::M4a(decoder) => decoder.next(),
+            Self::Stream(decoder) => decoder.next(),
         }
     }
 }
@@ -772,6 +785,7 @@ impl Source for TrackDecoder {
         match self {
             Self::Rodio(decoder) => decoder.current_frame_len(),
             Self::M4a(decoder) => decoder.current_frame_len(),
+            Self::Stream(decoder) => decoder.current_frame_len(),
         }
     }
 
@@ -779,6 +793,7 @@ impl Source for TrackDecoder {
         match self {
             Self::Rodio(decoder) => decoder.channels(),
             Self::M4a(decoder) => decoder.channels(),
+            Self::Stream(decoder) => decoder.channels(),
         }
     }
 
@@ -786,6 +801,7 @@ impl Source for TrackDecoder {
         match self {
             Self::Rodio(decoder) => decoder.sample_rate(),
             Self::M4a(decoder) => decoder.sample_rate(),
+            Self::Stream(decoder) => decoder.sample_rate(),
         }
     }
 
@@ -793,6 +809,7 @@ impl Source for TrackDecoder {
         match self {
             Self::Rodio(decoder) => decoder.total_duration(),
             Self::M4a(decoder) => decoder.total_duration(),
+            Self::Stream(decoder) => decoder.total_duration(),
         }
     }
 
@@ -800,13 +817,14 @@ impl Source for TrackDecoder {
         match self {
             Self::Rodio(decoder) => decoder.try_seek(position),
             Self::M4a(decoder) => decoder.try_seek(position),
+            Self::Stream(decoder) => decoder.try_seek(position),
         }
     }
 }
 
 struct DecoderOpenResult {
     request_id: u64,
-    path: String,
+    source: PlaybackSource,
     offset_secs: f64,
     result: Result<TrackDecoder, String>,
     elapsed: Duration,
@@ -834,6 +852,8 @@ fn restore_current_track_on_sink(
     stream_handle: &rodio::OutputStreamHandle,
     sink: &mut Sink,
     current_path: Option<&str>,
+    current_stream_url: Option<&str>,
+    app_handle: &Arc<Mutex<Option<AppHandle>>>,
     position_secs: f64,
     should_play: bool,
     volume: f32,
@@ -841,10 +861,14 @@ fn restore_current_track_on_sink(
 ) -> Result<Option<SmoothSourceHandle>, String> {
     sink.stop();
     *sink = Sink::try_new(stream_handle).map_err(|error| error.to_string())?;
-    let Some(path) = current_path else { return Ok(None); };
-    let file = File::open(path).map_err(|error| error.to_string())?;
-    let mut decoder = open_track_decoder(file, path).map_err(|error| error.to_string())?;
-    let position = position_secs.max(0.0);
+    let (mut decoder, position) = if let Some(url) = current_stream_url {
+        let app = app_handle.lock().map_err(|error| error.to_string())?.clone()
+            .ok_or_else(|| "Application handle is unavailable for stream playback".to_string())?;
+        (TrackDecoder::Stream(NetworkAudioSource::open(url.to_string(), app)?), 0.0)
+    } else if let Some(path) = current_path {
+        let file = File::open(path).map_err(|error| error.to_string())?;
+        (open_track_decoder(file, path).map_err(|error| error.to_string())?, position_secs.max(0.0))
+    } else { return Ok(None); };
     let handle = if position > 0.03 {
         let target = Duration::from_secs_f64(position);
         if decoder.try_seek(target).is_err() {
@@ -1023,6 +1047,7 @@ fn run_player_thread(
     };
 
     let mut current_path: Option<String> = None;
+    let mut current_stream_url: Option<String> = None;
     let mut is_playing = false;
     let mut is_paused = false;
     let mut is_scrub_holding = false;
@@ -1144,6 +1169,29 @@ fn run_player_thread(
                                         play_start_instant = Instant::now();
                                     }
                                 }
+                            } else if !decoder_open_pending {
+                                if let Some(ref url) = current_stream_url {
+                                    if let Ok(app) = app_handle.lock().map(|handle| handle.clone()) {
+                                        if let Some(app) = app {
+                                            if let Ok(decoder) = NetworkAudioSource::open(url.clone(), app) {
+                                                let handle = append_smooth_source(
+                                                    &sink,
+                                                    TrackDecoder::Stream(decoder),
+                                                    glitch_tx.clone(),
+                                                );
+                                                current_handle = Some(handle.clone());
+                                                if is_playing && !is_paused {
+                                                    handle.fade_to(user_target_volume, 30);
+                                                    sink.play();
+                                                } else {
+                                                    sink.pause();
+                                                }
+                                                play_start_pos = 0.0;
+                                                play_start_instant = Instant::now();
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -1183,15 +1231,23 @@ fn run_player_thread(
                             preloaded_next_loop = false;
                             preloaded_handle = None;
                             active_volume_fade = None;
-                            match restore_current_track_on_sink(
-                                &stream_handle,
-                                &mut sink,
-                                current_path.as_deref(),
-                                current_pos,
-                                is_playing && !is_paused && !is_scrub_holding,
-                                user_target_volume,
-                                &glitch_tx,
-                            ) {
+                            let stream_open_is_pending = decoder_open_pending && current_stream_url.is_some();
+                            let restored = if stream_open_is_pending {
+                                Ok(None)
+                            } else {
+                                restore_current_track_on_sink(
+                                    &stream_handle,
+                                    &mut sink,
+                                    current_path.as_deref(),
+                                    current_stream_url.as_deref(),
+                                    &app_handle,
+                                    current_pos,
+                                    is_playing && !is_paused && !is_scrub_holding,
+                                    user_target_volume,
+                                    &glitch_tx,
+                                )
+                            };
+                            match restored {
                                 Ok(handle) => current_handle = handle,
                                 Err(error) => {
                                     current_handle = None;
@@ -1206,13 +1262,17 @@ fn run_player_thread(
                     }
                 }
                 PlayerCmd::Play {
-                    path,
+                    source,
                     offset_secs,
                     volume,
                     duration_hint,
                     repeat_one: rep_opt,
                     fade_out_previous,
                 } => {
+                    let stream_url = match &source {
+                        PlaybackSource::NetworkStream(url) => Some(url.clone()),
+                        PlaybackSource::LocalFile(_) => None,
+                    };
                     decoder_generation = decoder_generation.wrapping_add(1);
                     let request_id = decoder_generation;
                     decoder_open_pending = true;
@@ -1229,7 +1289,7 @@ fn run_player_thread(
                         "PLAYER",
                         &format!(
                             "Play command received: {:?} (offset={:.3}s, vol={:.2}, fade_out_previous={}, repeat_one={}, fade_mode={}, fade_duration={:.2}s)",
-                            path,
+                            source,
                             offset_secs,
                             volume,
                             fade_out_previous,
@@ -1322,6 +1382,7 @@ fn run_player_thread(
                     );
 
                     current_path = None;
+                    current_stream_url = stream_url;
                     current_handle = None;
                     is_playing = false;
                     is_paused = false;
@@ -1332,10 +1393,11 @@ fn run_player_thread(
                     logger::log(
                         "INFO",
                         "AUDIO_PLAY_STAGE",
-                        &format!("Queueing decoder initialization off the player thread: {:?}", path),
+                        &format!("Queueing decoder initialization off the player thread: {:?}", source),
                     );
                     let decoder_sender = decoder_open_tx.clone();
-                    let decoder_path = path.clone();
+                    let decoder_source = source.clone();
+                    let decoder_app_handle = Arc::clone(&app_handle);
                     let decoder_start = Instant::now();
                     let spawn_result = std::thread::Builder::new()
                         .name(format!("arachnid-decode-{request_id}"))
@@ -1343,38 +1405,26 @@ fn run_player_thread(
                             logger::log(
                                 "INFO",
                                 "AUDIO_PLAY_STAGE",
-                                &format!("Opening track file on decoder worker: {:?}", decoder_path),
+                                &format!("Opening playback source on decoder worker: {:?}", decoder_source),
                             );
-                            let file_open_started = Instant::now();
-                            let result = match File::open(&decoder_path) {
-                                Ok(file) => {
-                                    logger::log(
-                                        "INFO",
-                                        "AUDIO_PLAY_STAGE",
-                                        &format!(
-                                            "File opened in {:.1}ms; initializing decoder",
-                                            file_open_started.elapsed().as_secs_f64() * 1000.0
-                                        ),
-                                    );
-                                    let decoder_started = Instant::now();
-                                    let result = open_track_decoder(file, &decoder_path)
-                                        .map_err(|error| format!("Failed to decode audio file: {error}"));
-                                    logger::log(
-                                        "INFO",
-                                        "AUDIO_PLAY_STAGE",
-                                        &format!(
-                                            "Decoder worker finished after {:.1}ms",
-                                            decoder_started.elapsed().as_secs_f64() * 1000.0
-                                        ),
-                                    );
-                                    result
+                            let source_started = Instant::now();
+                            let result = match &decoder_source {
+                                PlaybackSource::NetworkStream(url) => {
+                                    match decoder_app_handle.lock().ok().and_then(|handle| handle.clone()) {
+                                        Some(app) => NetworkAudioSource::open(url.clone(), app).map(TrackDecoder::Stream),
+                                        None => Err("Network playback is not available until the application is initialized".to_string()),
+                                    }
                                 }
-                                Err(error) => Err(format!("Failed to open audio file: {error}")),
+                                PlaybackSource::LocalFile(path) => match File::open(path) {
+                                    Ok(file) => open_track_decoder(file, path).map_err(|error| format!("Failed to decode audio file: {error}")),
+                                    Err(error) => Err(format!("Failed to open audio file: {error}")),
+                                },
                             };
+                            logger::log("INFO", "AUDIO_PLAY_STAGE", &format!("Audio source initialized in {:.1}ms", source_started.elapsed().as_secs_f64() * 1000.0));
 
                             let _ = decoder_sender.send(DecoderOpenResult {
                                 request_id,
-                                path: decoder_path,
+                                source: decoder_source,
                                 offset_secs,
                                 result,
                                 elapsed: decoder_start.elapsed(),
@@ -1452,6 +1502,19 @@ fn run_player_thread(
                                                     current_handle = Some(handle);
                                                 }
                                             }
+                                        } else if let Some(ref url) = current_stream_url {
+                                            if let Ok(app) = app_handle.lock().map(|handle| handle.clone()) {
+                                                if let Some(app) = app {
+                                                    if let Ok(decoder) = NetworkAudioSource::open(url.clone(), app) {
+                                                        current_handle = Some(append_smooth_source(
+                                                            &sink,
+                                                            TrackDecoder::Stream(decoder),
+                                                            glitch_tx.clone(),
+                                                        ));
+                                                        play_start_pos = 0.0;
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -1495,6 +1558,7 @@ fn run_player_thread(
                     is_playing = false;
                     is_paused = false;
                     current_path = None;
+                    current_stream_url = None;
                     play_start_pos = 0.0;
                     preloaded_next_loop = false;
                     current_handle = None;
@@ -1529,6 +1593,10 @@ fn run_player_thread(
                     }
                 }
                 PlayerCmd::Seek { position_secs } => {
+                    if current_stream_url.is_some() {
+                        logger::log("INFO", "SEEK", "Ignoring seek request for a live network stream");
+                        continue;
+                    }
                     let t0 = Instant::now();
                     let max_dur = if current_duration > 0.1 { current_duration - 0.05 } else { position_secs };
                     let safe_pos = position_secs.max(0.0).min(max_dur);
@@ -1774,7 +1842,10 @@ fn run_player_thread(
 
                     play_start_pos = safe_offset;
                     current_handle = Some(handle.clone());
-                    current_path = Some(opened.path);
+                    match opened.source {
+                        PlaybackSource::LocalFile(path) => { current_path = Some(path); current_stream_url = None; }
+                        PlaybackSource::NetworkStream(url) => { current_path = None; current_stream_url = Some(url); }
+                    }
                     play_start_instant = Instant::now();
                     is_playing = true;
                     handle.set_gain_immediately(user_target_volume);
@@ -1795,17 +1866,18 @@ fn run_player_thread(
                     logger::log(
                         "ERROR",
                         "AUDIO",
-                        &format!("Decoder initialization failed for {:?}: {}", opened.path, error),
+                        &format!("Decoder initialization failed for {:?}: {}", opened.source, error),
                     );
                     is_playing = false;
                     is_paused = false;
                     current_path = None;
+                    current_stream_url = None;
                     current_handle = None;
                     current_duration = 0.0;
                     play_start_pos = 0.0;
                     emit_audio_error(
                         &app_handle,
-                        format!("Failed to initialize audio file {:?}: {error}", opened.path),
+                        format!("Failed to initialize playback source {:?}: {error}", opened.source),
                     );
                 }
             }
@@ -1864,7 +1936,7 @@ fn run_player_thread(
 
             // Seamless repeat pre-loading:
             // When 1.5s remain and repeat_one is active, preload and append next loop into sink queue!
-            if repeat_one && !preloaded_next_loop && current_duration > 3.0 && current_pos >= current_duration - 1.5 {
+            if repeat_one && current_stream_url.is_none() && !preloaded_next_loop && current_duration > 3.0 && current_pos >= current_duration - 1.5 {
                 if let Some(ref path) = current_path {
                     if let Ok(file) = File::open(path) {
                         if let Ok(decoder) = open_track_decoder(file, path) {
@@ -1939,7 +2011,7 @@ fn run_player_thread(
                 || (should_fade_at_end && current_duration > 1.0 && current_pos >= current_duration + 0.1)
                 || (current_duration > 1.0 && current_pos >= current_duration + 2.0)
             {
-                if repeat_one {
+                if repeat_one && current_stream_url.is_none() {
                     if let Some(ref path) = current_path {
                         if let Ok(file) = File::open(path) {
                             if let Ok(decoder) = open_track_decoder(file, path) {

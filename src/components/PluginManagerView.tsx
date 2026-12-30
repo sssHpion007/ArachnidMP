@@ -108,7 +108,7 @@ export const PluginManagerView: React.FC<PluginManagerViewProps> = ({
                   <div className="min-w-0">
                     <h3 id="plugin-security-title" className="text-sm font-bold text-md3-on-surface">{text(language, 'Безопасность плагинов', 'Plugin security')}</h3>
                     <p className="mt-1.5 text-xs leading-relaxed text-md3-on-surface-variant">
-                      {text(language, 'Скачивайте плагины только из проверенных источников.', 'Download plugins only from trusted sources.')}
+                      {text(language, 'Worker-плагины изолированы. Модули приложения работают внутри интерфейса и могут выполнять код с правами приложения. Включайте только код из источника, которому доверяете.', 'Worker plugins are isolated. App modules execute inside the application interface and can use application-level capabilities. Enable code only from a source you trust.')}
                     </p>
                   </div>
                 </div>
@@ -158,6 +158,7 @@ export const PluginManagerView: React.FC<PluginManagerViewProps> = ({
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="text-sm font-bold text-md3-on-surface">{plugin.name}</span>
                     <span className="rounded-full bg-md3-surface-container-high px-2 py-0.5 text-[10px] text-md3-on-surface-variant">v{plugin.version}</span>
+                    <span className="rounded-full bg-md3-primary/10 px-2 py-0.5 text-[10px] font-semibold text-md3-primary">{plugin.runtime === 'module' ? text(language, 'Модуль приложения', 'App module') : 'Worker'}</span>
                     {runtimeLabel && (
                       <span className="rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] font-semibold text-emerald-400">
                         {runtimeLabel}
@@ -239,7 +240,9 @@ export const PluginManagerView: React.FC<PluginManagerViewProps> = ({
           <div className="w-full max-w-md rounded-2xl border border-amber-500/30 bg-md3-surface-container p-5 shadow-2xl">
             <div className="flex items-center gap-2 text-sm font-bold text-md3-on-surface"><AlertTriangle className="h-4 w-4 text-amber-500" />{text(language, 'Включить сторонний плагин?', 'Enable third-party plugin?')}</div>
             <p className="mt-3 text-xs leading-relaxed text-md3-on-surface-variant">
-              {text(language, `«${pendingEnable.name}» — сторонний JavaScript-код. Он будет выполняться в изолированном Worker и сможет использовать сетевые запросы. Включайте его, только если доверяете источнику.`, `“${pendingEnable.name}” is third-party JavaScript. It runs in an isolated Worker and can make network requests. Enable it only if you trust its source.`)}
+              {pendingEnable.runtime === 'module'
+                ? text(language, `«${pendingEnable.name}» — сторонний JavaScript-модуль. Он будет выполняться внутри интерфейса ArachnidMP, поэтому сможет обращаться к DOM и возможностям приложения. Включайте модуль только если полностью доверяете его коду.`, `“${pendingEnable.name}” is a third-party JavaScript module. It runs inside ArachnidMP's interface and can access the DOM and application capabilities. Enable it only if you fully trust its code.`)
+                : text(language, `«${pendingEnable.name}» — сторонний JavaScript-код. Он будет выполняться в изолированном Worker и сможет использовать сетевые запросы. Включайте его, только если доверяете источнику.`, `“${pendingEnable.name}” is third-party JavaScript. It runs in an isolated Worker and can make network requests. Enable it only if you trust its source.`)}
             </p>
             {pendingEnable.permissions.includes('playback.read') && <p className="mt-2 text-xs text-md3-on-surface-variant">{text(language, 'Плагин будет получать названия текущего трека и состояние воспроизведения.', 'The plugin will receive current track metadata and playback state.')}</p>}
             <div className="mt-5 flex justify-end gap-2">
