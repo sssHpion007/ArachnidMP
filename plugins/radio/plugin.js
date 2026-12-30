@@ -230,7 +230,10 @@ export function activate(api) {
           const existing = artworkRequests.get(streamUrl);
           if (existing) return existing;
           const requestArtworkFromApi = () => fetch(endpoint, { cache: 'no-cache', headers: { Accept: 'application/json' } })
-            .then(response => response.ok ? response.json() : null)
+            .then(response => {
+              if (!response.ok) throw new Error(`Now-playing API returned HTTP ${response.status}`);
+              return response.json();
+            })
             .then(payload => payload?.now_playing?.song?.art ?? null);
           const artworkRequest = (async () => {
             if (typeof pluginApi.player.getStationArtwork === 'function') {
@@ -253,7 +256,10 @@ export function activate(api) {
                 return null;
               }
             })
-            .catch(() => null)
+            .catch(error => {
+              console.warn('[Radio] Station artwork request failed:', error);
+              return null;
+            })
             .finally(() => artworkRequests.delete(streamUrl));
           artworkRequests.set(streamUrl, request);
           return request;
@@ -272,6 +278,7 @@ export function activate(api) {
           };
           cover.addEventListener('load', revealCover, { once: true });
           cover.addEventListener('error', () => {
+            console.warn('[Radio] Station artwork image could not be displayed:', artworkUrl);
             cover.remove();
             artworkCache.delete(station.url);
           }, { once: true });
@@ -302,7 +309,7 @@ export function activate(api) {
               artworkObserver.unobserve(entry.target);
               loadVisibleStationArtwork(entry.target);
             });
-          }, { rootMargin: '120px' });
+          }, { root, rootMargin: '120px' });
         }
         const root = makeElement('section', 'flex-1 flex flex-col h-full min-h-0 bg-md3-surface p-6 overflow-y-auto custom-scrollbar select-none');
         const header = makeElement('div', 'flex flex-wrap items-center justify-between mb-6 pb-4 border-b border-md3-outline-variant/15 gap-4');

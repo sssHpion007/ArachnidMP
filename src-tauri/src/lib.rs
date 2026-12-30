@@ -1119,7 +1119,10 @@ fn fetch_radio_station_artwork_blocking(stream_url: &str) -> Result<Option<Strin
     use std::io::Read;
     use std::time::Duration;
 
-    let Some(endpoint) = azuracast_nowplaying_endpoint(stream_url) else { return Ok(None); };
+    let Some(endpoint) = azuracast_nowplaying_endpoint(stream_url) else {
+        logger::log("WARN", "RADIO_ARTWORK", "Stream URL is not a supported AzuraCast /listen URL.");
+        return Ok(None);
+    };
     let agent = ureq::AgentBuilder::new()
         .redirects(0)
         .timeout_connect(Duration::from_secs(4))
@@ -1127,20 +1130,35 @@ fn fetch_radio_station_artwork_blocking(stream_url: &str) -> Result<Option<Strin
         .build();
     let response = match agent.get(&endpoint).set("Accept", "application/json").set("User-Agent", "ArachnidMP/0.5 radio artwork").call() {
         Ok(response) => response,
-        Err(_) => return Ok(None),
+        Err(error) => {
+            logger::log("WARN", "RADIO_ARTWORK", &format!("Now-playing API request failed for {endpoint}: {error}"));
+            return Ok(None);
+        }
     };
+    if !(200..300).contains(&response.status()) {
+        logger::log("WARN", "RADIO_ARTWORK", &format!("Now-playing API returned HTTP {} for {endpoint}.", response.status()));
+        return Ok(None);
+    }
     let mut body = String::new();
     response.into_reader().take(1_000_000).read_to_string(&mut body)
-        .map_err(|error| format!("Unable to read station now-playing data: {error}"))?;
+        .map_err(|error| {
+            logger::log("WARN", "RADIO_ARTWORK", &format!("Unable to read station response from {endpoint}: {error}"));
+            format!("Unable to read station now-playing data: {error}")
+        })?;
     let payload: serde_json::Value = serde_json::from_str(&body)
-        .map_err(|error| format!("Invalid station now-playing data: {error}"))?;
+        .map_err(|error| {
+            logger::log("WARN", "RADIO_ARTWORK", &format!("Invalid station JSON from {endpoint}: {error}"));
+            format!("Invalid station now-playing data: {error}")
+        })?;
     let Some(artwork) = payload.pointer("/now_playing/song/art").and_then(serde_json::Value::as_str) else {
+        logger::log("WARN", "RADIO_ARTWORK", &format!("No song.art field in station response from {endpoint}."));
         return Ok(None);
     };
     let artwork = artwork.trim();
     if artwork.len() > 8192 || !(artwork.starts_with("https://") || artwork.starts_with("http://")) {
         return Ok(None);
     }
+    logger::log("INFO", "RADIO_ARTWORK", &format!("Loaded station-provided artwork from {endpoint}."));
     Ok(Some(artwork.to_string()))
 }
 
