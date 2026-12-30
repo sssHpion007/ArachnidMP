@@ -27,7 +27,7 @@ import { TrackDetailsModal } from './components/TrackDetailsModal';
 import { LyricsModal } from './components/LyricsModal';
 import { MissingTracksModal } from './components/MissingTracksModal';
 import { audioEngine } from './services/audioEngine';
-import { lookupRadioStreamArtwork, parseRadioStreamTitle } from './services/radioStreamMetadata';
+import { fetchAzuraCastNowPlaying, getAzuraCastNowPlayingUrl, parseRadioStreamTitle } from './services/radioStreamMetadata';
 import { hydrateTrackDetails, libraryRepository } from './services/libraryRepository';
 import type { LibraryCollectionGroup, LibraryCollectionKind } from './services/libraryCollectionIndex';
 import { discordRpc } from './services/discordRpc';
@@ -534,8 +534,6 @@ export const App: React.FC = () => {
   const previousTracksForDbRef = useRef<Track[]>([]);
   const libraryWriteQueueRef = useRef<Promise<void>>(Promise.resolve());
   const currentTrackRef = useRef<Track | null>(currentTrack);
-  const streamArtworkFallbackRef = useRef<{ trackId: string; artwork?: string } | null>(null);
-  const streamMetadataRevisionRef = useRef(0);
   const languageRef = useRef<AppLanguage>(language);
   const discordEnabledRef = useRef<boolean>(discordEnabled);
   const discordPluginEnabledRef = useRef<boolean>(discordPluginEnabled);
@@ -1994,22 +1992,11 @@ export const App: React.FC = () => {
         const metadata = parseRadioStreamTitle(streamTitle);
         if (!metadata.title) return;
         const trackId = playingTrack.id;
-        const revision = ++streamMetadataRevisionRef.current;
-        const fallbackArtwork = streamArtworkFallbackRef.current?.trackId === trackId
-          ? streamArtworkFallbackRef.current.artwork
-          : playingTrack.coverArt;
         setCurrentTrack(previous => previous?.id === trackId ? {
           ...previous,
           title: metadata.title,
           artist: metadata.artist || previous.artist,
-          coverArt: fallbackArtwork,
         } : previous);
-        void lookupRadioStreamArtwork(metadata.artist, metadata.title).then(artwork => {
-          if (!artwork || streamMetadataRevisionRef.current !== revision) return;
-          setCurrentTrack(previous => previous?.id === trackId
-            ? { ...previous, coverArt: artwork }
-            : previous);
-        });
       },
       onLoopRepeat: () => {
         const cur = currentTrackRef.current;
@@ -2051,6 +2038,45 @@ export const App: React.FC = () => {
       },
     });
   }, []);
+
+  // AzuraCast exposes the current song and its real station-managed artwork as one public API.
+  // ICY StreamTitle remains the generic fallback for stations without that API.
+  useEffect(() => {
+    const track = currentTrack;
+    if (!isPlaying || !track?.id.startsWith('host-plugin:') || !track.src
+      || !getAzuraCastNowPlayingUrl(track.src)) return;
+    let cancelled = false;
+    let requestInFlight = false;
+    let lastSignature = '';
+    const trackId = track.id;
+    const streamUrl = track.src;
+    const updateNowPlaying = async () => {
+      if (cancelled || requestInFlight) return;
+      requestInFlight = true;
+      try {
+        const metadata = await fetchAzuraCastNowPlaying(streamUrl);
+        if (cancelled || !metadata) return;
+        const signature = JSON.stringify(metadata);
+        if (signature === lastSignature) return;
+        lastSignature = signature;
+        setCurrentTrack(previous => previous?.id === trackId && previous.src === streamUrl ? {
+          ...previous,
+          title: metadata.title,
+          artist: metadata.artist || previous.artist,
+          album: metadata.album || previous.album,
+          coverArt: metadata.artworkUrl,
+        } : previous);
+      } finally {
+        requestInFlight = false;
+      }
+    };
+    void updateNowPlaying();
+    const interval = window.setInterval(() => { void updateNowPlaying(); }, 10_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+    };
+  }, [currentTrack?.id, currentTrack?.src, isPlaying]);
 
   // Sync Audio Engine Volume only when volume actually changes
   useEffect(() => {
@@ -4055,8 +4081,6 @@ export const App: React.FC = () => {
       isFavorite: false,
       format: 'Internet stream',
     };
-    streamMetadataRevisionRef.current += 1;
-    streamArtworkFallbackRef.current = { trackId: streamTrack.id, artwork: request.artwork };
     setQueue([]);
     setQueueIndex(-1);
     setCurrentTrack(streamTrack);

@@ -202,9 +202,97 @@ export function activate(api) {
         let treeReady = false;
         let dataRevision = 0;
         let fileWriteQueue = Promise.resolve();
+        let artworkObserver = null;
+        let playbackRenderKey = '';
+        const artworkCache = new Map();
+        const artworkRequests = new Map();
+        const artworkTargets = new WeakMap();
 
         const isRussian = pluginApi.language === 'ru';
         const label = (ru, en) => isRussian ? ru : en;
+        const getStationNowPlayingUrl = streamUrl => {
+          try {
+            const stream = new URL(streamUrl);
+            const segments = stream.pathname.split('/').filter(Boolean);
+            const listenIndex = segments.findIndex(segment => segment.toLowerCase() === 'listen');
+            const station = listenIndex >= 0 ? segments[listenIndex + 1] : '';
+            if (!station) return null;
+            return `${stream.origin}/api/nowplaying/${encodeURIComponent(decodeURIComponent(station))}`;
+          } catch {
+            return null;
+          }
+        };
+        const fetchStationArtwork = streamUrl => {
+          const endpoint = getStationNowPlayingUrl(streamUrl);
+          if (!endpoint) return Promise.resolve(null);
+          const cached = artworkCache.get(streamUrl);
+          if (cached) return Promise.resolve(cached);
+          if (artworkCache.has(streamUrl)) return Promise.resolve(null);
+          const existing = artworkRequests.get(streamUrl);
+          if (existing) return existing;
+          const request = (async () => {
+            const controller = new AbortController();
+            const timeout = setTimeout(() => controller.abort(), 6500);
+            try {
+              const response = await fetch(endpoint, { signal: controller.signal, cache: 'no-cache', headers: { Accept: 'application/json' } });
+              if (!response.ok) return null;
+              const payload = await response.json();
+              const rawArtwork = payload?.now_playing?.song?.art;
+              if (typeof rawArtwork !== 'string' || !rawArtwork.trim()) {
+                artworkCache.set(streamUrl, null);
+                return null;
+              }
+              const artwork = new URL(rawArtwork, endpoint);
+              if (artwork.protocol !== 'http:' && artwork.protocol !== 'https:') return null;
+              artworkCache.set(streamUrl, artwork.href);
+              return artwork.href;
+            } catch {
+              return null;
+            } finally {
+              clearTimeout(timeout);
+              artworkRequests.delete(streamUrl);
+            }
+          })();
+          artworkRequests.set(streamUrl, request);
+          return request;
+        };
+        const applyStationArtwork = (card, target, artworkUrl) => {
+          if (!artworkUrl) return;
+          const { art, mark, station } = target;
+          if (art.querySelector('img[data-station-artwork]')) return;
+          const cover = makeElement('img', 'absolute inset-0 h-full w-full object-cover opacity-0 transition-opacity duration-300');
+          cover.dataset.stationArtwork = 'true';
+          cover.src = artworkUrl;
+          cover.alt = station.name;
+          cover.decoding = 'async';
+          cover.addEventListener('load', () => {
+            if (!card.isConnected) return;
+            cover.classList.remove('opacity-0');
+            mark.remove();
+          }, { once: true });
+          cover.addEventListener('error', () => cover.remove(), { once: true });
+          art.insertBefore(cover, art.firstChild);
+        };
+        const loadVisibleStationArtwork = card => {
+          const target = artworkTargets.get(card);
+          if (!target) return;
+          fetchStationArtwork(target.station.url).then(artworkUrl => {
+            if (artworkUrl) applyStationArtwork(card, target, artworkUrl);
+          });
+        };
+        const observeStationCard = card => {
+          if (artworkObserver) artworkObserver.observe(card);
+          else loadVisibleStationArtwork(card);
+        };
+        if (typeof IntersectionObserver !== 'undefined') {
+          artworkObserver = new IntersectionObserver(entries => {
+            entries.forEach(entry => {
+              if (!entry.isIntersecting) return;
+              artworkObserver.unobserve(entry.target);
+              loadVisibleStationArtwork(entry.target);
+            });
+          }, { rootMargin: '120px' });
+        }
         const root = makeElement('section', 'flex-1 flex flex-col h-full min-h-0 bg-md3-surface p-6 overflow-y-auto custom-scrollbar select-none');
         const header = makeElement('div', 'flex flex-wrap items-center justify-between mb-6 pb-4 border-b border-md3-outline-variant/15 gap-4');
         const titleWrap = makeElement('div', 'min-w-0 flex-1');
@@ -706,6 +794,10 @@ export function activate(api) {
             event.stopPropagation();
             openStationMenu(station, card, { x: event.clientX, y: event.clientY });
           });
+          const artworkTarget = { station, art, mark };
+          artworkTargets.set(card, artworkTarget);
+          if (artworkCache.get(station.url)) applyStationArtwork(card, artworkTarget, artworkCache.get(station.url));
+          else if (!artworkCache.has(station.url)) observeStationCard(card);
           return card;
         };
         const createFolderCard = folder => {
@@ -881,16 +973,30 @@ export function activate(api) {
             else list.append(createItemGrid(ungroupedFolders, ungroupedStations));
           }
         }
+        const getPlaybackRenderKey = snapshot => JSON.stringify([
+          snapshot.pluginId ?? null,
+          snapshot.itemId ?? null,
+          snapshot.isPlaying,
+          snapshot.error ?? null,
+          snapshot.track?.title ?? '',
+          snapshot.track?.artist ?? '',
+          snapshot.track?.album ?? '',
+        ]);
+        playbackRenderKey = getPlaybackRenderKey(playback);
         const unsubscribe = pluginApi.player.subscribe(snapshot => {
+          const nextRenderKey = getPlaybackRenderKey(snapshot);
+          const shouldRender = nextRenderKey !== playbackRenderKey;
           playback = snapshot;
+          playbackRenderKey = nextRenderKey;
           if (snapshot.pluginId === pluginApi.pluginId && snapshot.error) errorMessage = snapshot.error;
-          render();
+          if (shouldRender) render();
         });
         render();
         void loadTreeFile();
         return () => {
           disposed = true;
           unsubscribe();
+          artworkObserver?.disconnect();
           closeActionMenu();
           pendingDialogFinish?.();
           dialogHost.replaceChildren();

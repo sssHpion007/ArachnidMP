@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { lookupRadioStreamArtwork, parseRadioStreamTitle } from '../src/services/radioStreamMetadata.ts';
+import {
+  fetchAzuraCastNowPlaying,
+  getAzuraCastNowPlayingUrl,
+  parseRadioStreamTitle,
+} from '../src/services/radioStreamMetadata.ts';
 
 test('parses artist and title from common ICY StreamTitle values', () => {
   assert.deepEqual(parseRadioStreamTitle('Artist Name - Song Name'), {
@@ -18,21 +22,39 @@ test('parses artist and title from common ICY StreamTitle values', () => {
   assert.deepEqual(parseRadioStreamTitle('  '), { artist: '', title: '' });
 });
 
-test('finds matching internet album artwork by artist and title', async () => {
+test('derives the public AzuraCast now-playing endpoint from a station listen URL', () => {
+  assert.equal(
+    getAzuraCastNowPlayingUrl('https://ac.anonops.com/listen/anonmetal/radio.mp3'),
+    'https://ac.anonops.com/api/nowplaying/anonmetal',
+  );
+  assert.equal(getAzuraCastNowPlayingUrl('https://stream.example.com/live.mp3'), null);
+});
+
+test('reads current title and the station-provided artwork from AzuraCast', async () => {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async () => ({
     ok: true,
     json: async () => ({
-      results: [
-        { trackName: 'Different Song', artistName: 'Example Artist', artworkUrl100: 'https://art.example/100x100bb.jpg' },
-        { trackName: 'Example Song', artistName: 'Example Artist', artworkUrl100: 'https://art.example/song/100x100bb.jpg' },
-      ],
+      now_playing: {
+        song: {
+          title: 'Sinner',
+          artist: 'Judas Priest',
+          album: 'The Top 500 Heavy Metal Songs of All Time',
+          art: 'https://ac.anonops.com/api/station/anonmetal/art/36eba0ab2b1f2eb89b6dcc77-1757069106.jpg',
+          text: 'Judas Priest - The Top 500 Heavy Metal Songs of All Time - Sinner',
+        },
+      },
     }),
   });
   try {
-    assert.equal(
-      await lookupRadioStreamArtwork('Example Artist', 'Example Song'),
-      'https://art.example/song/600x600bb.jpg',
+    assert.deepEqual(
+      await fetchAzuraCastNowPlaying('https://ac.anonops.com/listen/anonmetal/radio.mp3'),
+      {
+        title: 'Sinner',
+        artist: 'Judas Priest',
+        album: 'The Top 500 Heavy Metal Songs of All Time',
+        artworkUrl: 'https://ac.anonops.com/api/station/anonmetal/art/36eba0ab2b1f2eb89b6dcc77-1757069106.jpg',
+      },
     );
   } finally {
     globalThis.fetch = originalFetch;

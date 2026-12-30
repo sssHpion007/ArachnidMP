@@ -3,15 +3,12 @@ export interface ParsedRadioStreamTitle {
   artist: string;
 }
 
-const artworkCache = new Map<string, string | null>();
-const artworkRequests = new Map<string, Promise<string | null>>();
-
-const normalizeText = (value: string) => value
-  .normalize('NFKD')
-  .replace(/[\u0300-\u036f]/g, '')
-  .toLocaleLowerCase()
-  .replace(/[^\p{L}\p{N}]+/gu, ' ')
-  .trim();
+export interface RadioNowPlayingInfo {
+  title: string;
+  artist: string;
+  album: string;
+  artworkUrl?: string;
+}
 
 export const parseRadioStreamTitle = (rawTitle: string): ParsedRadioStreamTitle => {
   const cleaned = String(rawTitle ?? '').replace(/[\u0000-\u001f]/g, '').trim();
@@ -23,57 +20,55 @@ export const parseRadioStreamTitle = (rawTitle: string): ParsedRadioStreamTitle 
   return title ? { title, artist } : { title: cleaned, artist: '' };
 };
 
-const searchArtwork = async (artist: string, title: string): Promise<string | null> => {
-  const query = [artist, title].filter(Boolean).join(' ').trim();
-  if (!query) return null;
-  const params = new URLSearchParams({ term: query, entity: 'song', limit: '12' });
+/** AzuraCast exposes station art and the current song through one public Now Playing endpoint. */
+export const getAzuraCastNowPlayingUrl = (streamUrl: string): string | null => {
+  try {
+    const stream = new URL(streamUrl);
+    const match = stream.pathname.match(/\/listen\/([^/]+)(?:\/|$)/i);
+    if (!match) return null;
+    return `${stream.origin}/api/nowplaying/${encodeURIComponent(decodeURIComponent(match[1]))}`;
+  } catch {
+    return null;
+  }
+};
+
+export const fetchAzuraCastNowPlaying = async (streamUrl: string): Promise<RadioNowPlayingInfo | null> => {
+  const endpoint = getAzuraCastNowPlayingUrl(streamUrl);
+  if (!endpoint) return null;
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 6500);
   try {
-    const response = await fetch(`https://itunes.apple.com/search?${params.toString()}`, {
+    const response = await fetch(endpoint, {
       signal: controller.signal,
+      cache: 'no-cache',
       headers: { Accept: 'application/json' },
     });
     if (!response.ok) return null;
     const payload = await response.json() as {
-      results?: Array<{ trackName?: string; artistName?: string; artworkUrl100?: string }>;
+      now_playing?: { song?: { title?: string; artist?: string; album?: string; art?: string; text?: string } };
     };
-    const wantedTitle = normalizeText(title);
-    const wantedArtist = normalizeText(artist);
-    const candidates = (payload.results ?? []).flatMap(result => {
-      const candidateTitle = normalizeText(result.trackName ?? '');
-      const candidateArtist = normalizeText(result.artistName ?? '');
-      const artwork = result.artworkUrl100;
-      if (!artwork || !candidateTitle) return [];
-      const titleMatches = candidateTitle === wantedTitle
-        || (wantedTitle.length >= 5 && (candidateTitle.includes(wantedTitle) || wantedTitle.includes(candidateTitle)));
-      const artistMatches = !wantedArtist
-        || candidateArtist === wantedArtist
-        || candidateArtist.includes(wantedArtist)
-        || wantedArtist.includes(candidateArtist);
-      if (!titleMatches || !artistMatches) return [];
-      const score = (candidateTitle === wantedTitle ? 0 : 2) + (wantedArtist && candidateArtist === wantedArtist ? 0 : 1);
-      return [{ artwork, score }];
-    }).sort((left, right) => left.score - right.score);
-    const best = candidates[0]?.artwork;
-    return best ? best.replace(/100x100bb(?=\.)/i, '600x600bb') : null;
+    const song = payload.now_playing?.song;
+    if (!song) return null;
+    const parsedText = parseRadioStreamTitle(song.text ?? '');
+    const title = String(song.title ?? '').trim() || parsedText.title;
+    const artist = String(song.artist ?? '').trim() || parsedText.artist;
+    if (!title) return null;
+    let artworkUrl: string | undefined;
+    if (typeof song.art === 'string' && song.art.trim()) {
+      try {
+        const candidate = new URL(song.art, endpoint);
+        if (candidate.protocol === 'https:' || candidate.protocol === 'http:') artworkUrl = candidate.href;
+      } catch { /* Ignore an invalid station artwork URL. */ }
+    }
+    return {
+      title,
+      artist,
+      album: String(song.album ?? '').trim(),
+      artworkUrl,
+    };
   } catch {
     return null;
   } finally {
     clearTimeout(timeout);
   }
-};
-
-export const lookupRadioStreamArtwork = (artist: string, title: string): Promise<string | null> => {
-  const key = `${normalizeText(artist)}|${normalizeText(title)}`;
-  if (artworkCache.has(key)) return Promise.resolve(artworkCache.get(key) ?? null);
-  const active = artworkRequests.get(key);
-  if (active) return active;
-  const request = searchArtwork(artist, title).then(artwork => {
-    artworkCache.set(key, artwork);
-    if (artworkCache.size > 250) artworkCache.delete(artworkCache.keys().next().value!);
-    return artwork;
-  }).finally(() => artworkRequests.delete(key));
-  artworkRequests.set(key, request);
-  return request;
 };

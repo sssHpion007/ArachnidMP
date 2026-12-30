@@ -29,6 +29,15 @@ test('preserves imported playlist files and stores the radio tree in plugin data
   assert.match(source, /title:\s*station\.name\.trim\(\)/);
 });
 
+test('radio station cards preload AzuraCast artwork only when visible and ignore playback-time ticks', async () => {
+  const source = await readFile(new URL('../plugins/radio/plugin.js', import.meta.url), 'utf8');
+  assert.match(source, /new IntersectionObserver/);
+  assert.match(source, /api\/nowplaying/);
+  assert.match(source, /artworkObserver\.observe\(card\)/);
+  assert.match(source, /if \(shouldRender\) render\(\)/);
+  assert.doesNotMatch(source, /snapshot\.currentTime.*render\(\)/s);
+});
+
 test('exports a module view through the public plugin activation contract', () => {
   const definition = activate({ language: 'ru' });
   assert.equal(definition.views.length, 1);
