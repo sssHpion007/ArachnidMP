@@ -495,6 +495,7 @@ export const App: React.FC = () => {
   const [discordCustomClientId, setDiscordCustomClientId] = useState<string>('');
   const [discordCoverHost, setDiscordCoverHost] = useState<DiscordCoverHost>('auto');
   const [navigationTabOrder, setNavigationTabOrder] = useState<string[]>(DEFAULT_NAVIGATION_TAB_ORDER);
+  const [hiddenPluginTabIds, setHiddenPluginTabIds] = useState<string[]>([]);
   const visibleTabs = useMemo<Record<string, boolean>>(() => ({
     tracks: navigationTabOrder.includes('tracks'),
     playlists: navigationTabOrder.includes('playlists'),
@@ -504,14 +505,15 @@ export const App: React.FC = () => {
     genres: navigationTabOrder.includes('genres'),
   }), [navigationTabOrder]);
   useEffect(() => {
-    if ((isMainViewType(currentView) && navigationTabOrder.includes(currentView)) || pluginViewIdsRef.current.has(currentView)) return;
+    if ((isMainViewType(currentView) && navigationTabOrder.includes(currentView))
+      || (pluginViewIdsRef.current.has(currentView) && !hiddenPluginTabIds.includes(currentView))) return;
     const firstAvailable = navigationTabOrder.find(isMainViewType) || 'tracks';
     setCurrentView(firstAvailable);
     setSelectedPlaylistId(null);
     setSelectedAlbum(null);
     setSelectedArtist(null);
     setSelectedGenre(null);
-  }, [navigationTabOrder, currentView]);
+  }, [navigationTabOrder, currentView, hiddenPluginTabIds]);
   const [watchedFolders, setWatchedFolders] = useState<string[]>([]);
   const [libraryFolderTrackCounts, setLibraryFolderTrackCounts] = useState<{
     portable: number;
@@ -1720,6 +1722,11 @@ export const App: React.FC = () => {
             ];
             setNavigationTabOrder(normalizeNavigationTabOrder(migratedOrder));
           }
+          if (Array.isArray(parsed.hiddenPluginTabIds)) {
+            setHiddenPluginTabIds(Array.from(new Set(parsed.hiddenPluginTabIds.filter(
+              (id: unknown): id is string => typeof id === 'string' && id.startsWith('plugin:'),
+            ))));
+          }
           if (parsed.colorSchemeMode) {
             setColorSchemeMode(parsed.colorSchemeMode);
           } else if (typeof parsed.isDynamicColor === 'boolean') {
@@ -1830,6 +1837,7 @@ export const App: React.FC = () => {
       discordCoverHost,
       visibleTabs,
       navigationTabOrder,
+      hiddenPluginTabIds,
       colorSchemeMode,
       isDynamicColor: colorSchemeMode === 'dynamic',
       outputDeviceId,
@@ -1844,7 +1852,7 @@ export const App: React.FC = () => {
     invoke('save_portable_settings', { data: JSON.stringify(settings) }).catch(error => {
       console.warn('Failed to save settings:', error);
     });
-  }, [themeMode, seedColor, secondarySeedColor, appTheme, language, discordEnabled, discordPluginEnabled, keyboardShortcuts, showDiscordButton, discordShowPlayIcon, discordShowPauseIcon, discordFallbackIcon, discordStatusMode, discordCustomClientId, discordCoverHost, visibleTabs, navigationTabOrder, colorSchemeMode, outputDeviceId, fadeMode, fadeDuration, watchedFolders, autoScanOnStartup, closeBehavior, startupInterface, pluginData, startupDataLoaded]);
+  }, [themeMode, seedColor, secondarySeedColor, appTheme, language, discordEnabled, discordPluginEnabled, keyboardShortcuts, showDiscordButton, discordShowPlayIcon, discordShowPauseIcon, discordFallbackIcon, discordStatusMode, discordCustomClientId, discordCoverHost, visibleTabs, navigationTabOrder, hiddenPluginTabIds, colorSchemeMode, outputDeviceId, fadeMode, fadeDuration, watchedFolders, autoScanOnStartup, closeBehavior, startupInterface, pluginData, startupDataLoaded]);
 
   // Browser-only fallback retains its existing single localStorage document format.
   useEffect(() => {
@@ -1871,6 +1879,7 @@ export const App: React.FC = () => {
       discordCoverHost,
       visibleTabs,
       navigationTabOrder,
+      hiddenPluginTabIds,
       colorSchemeMode,
       isDynamicColor: colorSchemeMode === 'dynamic',
       outputDeviceId,
@@ -1887,7 +1896,7 @@ export const App: React.FC = () => {
     } catch (error) {
       console.warn('Failed to save browser library data:', error);
     }
-  }, [tracks, playlists, playlistFolders, playlistGroups, themeMode, seedColor, secondarySeedColor, appTheme, language, discordEnabled, discordPluginEnabled, keyboardShortcuts, showDiscordButton, discordShowPlayIcon, discordShowPauseIcon, discordFallbackIcon, discordStatusMode, discordCustomClientId, discordCoverHost, visibleTabs, navigationTabOrder, colorSchemeMode, outputDeviceId, fadeMode, fadeDuration, watchedFolders, autoScanOnStartup, closeBehavior, startupInterface, pluginData]);
+  }, [tracks, playlists, playlistFolders, playlistGroups, themeMode, seedColor, secondarySeedColor, appTheme, language, discordEnabled, discordPluginEnabled, keyboardShortcuts, showDiscordButton, discordShowPlayIcon, discordShowPauseIcon, discordFallbackIcon, discordStatusMode, discordCustomClientId, discordCoverHost, visibleTabs, navigationTabOrder, hiddenPluginTabIds, colorSchemeMode, outputDeviceId, fadeMode, fadeDuration, watchedFolders, autoScanOnStartup, closeBehavior, startupInterface, pluginData]);
 
   // Reveal the native window only after portable preferences have loaded, so the
   // selected startup layout is already active when the user sees it.
@@ -2951,10 +2960,11 @@ export const App: React.FC = () => {
         if (document.activeElement && document.activeElement instanceof HTMLElement) {
           document.activeElement.blur();
         }
-        const availablePluginTabIds = new Set<string>(modulePluginViews.map(view => view.tabId));
+        const visibleModulePluginViews = modulePluginViews.filter(view => !hiddenPluginTabIds.includes(view.tabId));
+        const availablePluginTabIds = new Set<string>(visibleModulePluginViews.map(view => view.tabId));
         const activeTabs = [
           ...navigationTabOrder.filter((id): id is MainViewType => isMainViewType(id) || availablePluginTabIds.has(id)),
-          ...modulePluginViews.map(view => view.tabId as MainViewType).filter(id => !navigationTabOrder.includes(id)),
+          ...visibleModulePluginViews.map(view => view.tabId as MainViewType).filter(id => !navigationTabOrder.includes(id)),
         ];
         if (activeTabs.length > 0) {
           const currentIdx = activeTabs.indexOf(currentView);
@@ -3350,6 +3360,7 @@ export const App: React.FC = () => {
     currentView,
     visibleTabs,
     navigationTabOrder,
+    hiddenPluginTabIds,
     isMiniMode,
     toggleMiniMode,
     openLyricsWindow,
@@ -4098,6 +4109,7 @@ export const App: React.FC = () => {
     label: view.label,
     icon: view.icon === 'radio' ? Radio : view.icon === 'music' ? Music : ListMusic,
   }));
+  const visiblePluginNavigationTabs = pluginNavigationTabs.filter(tab => !hiddenPluginTabIds.includes(tab.id));
   const activePluginView = modulePluginViews.find(view => view.tabId === currentView);
 
   const handlePlayPause = async () => {
@@ -4388,12 +4400,27 @@ export const App: React.FC = () => {
   };
 
   const handleAddNavigationTab = (tabId: string) => {
+    if (isPluginViewId(tabId)) {
+      setHiddenPluginTabIds(previous => previous.filter(id => id !== tabId));
+      return;
+    }
     if (navigationTabOrder.includes(tabId)) return;
     setNavigationTabOrder([...navigationTabOrder, tabId]);
   };
 
   const handleRemoveNavigationTab = (tabId: string) => {
-    if (isPluginViewId(tabId)) return;
+    if (isPluginViewId(tabId)) {
+      setHiddenPluginTabIds(previous => previous.includes(tabId) ? previous : [...previous, tabId]);
+      setNavigationTabOrder(previous => previous.filter(id => id !== tabId));
+      if (currentView === tabId) {
+        setCurrentView(navigationTabOrder.find(isMainViewType) || 'tracks');
+        setSelectedPlaylistId(null);
+        setSelectedAlbum(null);
+        setSelectedArtist(null);
+        setSelectedGenre(null);
+      }
+      return;
+    }
     const knownVisibleTabs = navigationTabOrder.filter(isMainViewType);
     if (isMainViewType(tabId) && knownVisibleTabs.length <= 1) return;
     const nextOrder = navigationTabOrder.filter(id => id !== tabId);
@@ -5854,7 +5881,7 @@ export const App: React.FC = () => {
         navigationTabOrder={navigationTabOrder}
         language={language}
         hasUpdate={hasUpdate}
-        pluginTabs={pluginNavigationTabs}
+        pluginTabs={visiblePluginNavigationTabs}
       />
 
       {/* Main Content Area (Full width, No sidebar) */}
@@ -6245,6 +6272,7 @@ export const App: React.FC = () => {
         onSetDiscordCoverHost={setDiscordCoverHost}
         navigationTabOrder={navigationTabOrder}
         pluginTabs={pluginNavigationTabs}
+        hiddenPluginTabIds={hiddenPluginTabIds}
         onAddNavigationTab={handleAddNavigationTab}
         onRemoveNavigationTab={handleRemoveNavigationTab}
         onReorderNavigationTabs={handleReorderNavigationTabs}

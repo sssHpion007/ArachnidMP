@@ -388,6 +388,7 @@ interface SettingsModalProps {
   onSetDiscordCoverHost: (host: DiscordCoverHost) => void;
   navigationTabOrder: string[];
   pluginTabs?: Array<{ id: string; label: string; icon: LucideIcon }>;
+  hiddenPluginTabIds?: string[];
   onAddNavigationTab: (tabId: string) => void;
   onRemoveNavigationTab: (tabId: string) => void;
   onReorderNavigationTabs: (tabOrder: string[]) => void;
@@ -478,6 +479,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onSetDiscordCoverHost,
   navigationTabOrder,
   pluginTabs = [],
+  hiddenPluginTabIds = [],
   onAddNavigationTab,
   onRemoveNavigationTab,
   onReorderNavigationTabs,
@@ -1421,14 +1423,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     return nextOrder.every((id, index) => id === baseOrder[index]) ? null : nextOrder;
   };
   const pluginTabIds = new Set(pluginTabs.map(tab => tab.id));
+  const hiddenPluginTabIdSet = new Set(hiddenPluginTabIds);
+  const baseNavigationOrder = navigationTabDragOrder ?? navigationTabOrder;
   const visibleNavigationOrder = [
-    ...(navigationTabDragOrder ?? navigationTabOrder),
-    ...pluginTabs.map(tab => tab.id).filter(id => !(navigationTabDragOrder ?? navigationTabOrder).includes(id)),
+    ...baseNavigationOrder.filter(id => !(pluginTabIds.has(id) && hiddenPluginTabIdSet.has(id))),
+    ...pluginTabs
+      .filter(tab => !hiddenPluginTabIdSet.has(tab.id) && !baseNavigationOrder.includes(tab.id))
+      .map(tab => tab.id),
   ];
   const visibleNavigationTabs = visibleNavigationOrder
     .map(id => navTabConfigs.find(tab => tab.id === id))
     .filter((tab): tab is (typeof navTabConfigs)[number] => Boolean(tab));
-  const availableNavigationTabs = navTabConfigs.filter(tab => !pluginTabIds.has(tab.id) && !navigationTabOrder.includes(tab.id));
+  const availableNavigationTabs = navTabConfigs.filter(tab => pluginTabIds.has(tab.id)
+    ? hiddenPluginTabIdSet.has(tab.id)
+    : !navigationTabOrder.includes(tab.id));
 
   const startNavigationTabDrag = (event: React.PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0 || (event.target instanceof Element && event.target.closest('button'))) return;
@@ -3064,7 +3072,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             type="button"
                             title={`${t.settings.removeNavigationTab}: ${tab.label}`}
                             aria-label={`${t.settings.removeNavigationTab}: ${tab.label}`}
-                            disabled={visibleNavigationTabs.length <= 1 || pluginTabIds.has(tab.id)}
+                            disabled={visibleNavigationTabs.length <= 1}
                             onClick={() => onRemoveNavigationTab(tab.id)}
                             className="rounded-md p-0.5 text-md3-on-surface-variant transition-colors hover:bg-red-500/10 hover:text-red-400 disabled:cursor-default disabled:opacity-30"
                           >
